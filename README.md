@@ -540,11 +540,11 @@ Les prochaines fonctions devront permettre de :
 - [x] Tester les deux côtés du plan
 - [x] Représenter l'aiguille comme un segment
 - [x] Calculer la pointe de l'aiguille
-- [ ] Calculer l'angle hors-plan
-- [ ] Calculer l'intersection segment-plan
-- [ ] Modéliser l'encombrement de la sonde
-- [ ] Vérifier les limites du champ
-- [ ] Implémenter la classification
+- [x] Calculer l'angle hors-plan
+- [x] Calculer l'intersection segment-plan
+- [x] Modéliser l'encombrement de la sonde
+- [x] Vérifier les limites du champ
+- [x] Implémenter la classification
 
 ### Étape 2 - Visualisation
 
