@@ -75,3 +75,66 @@ def distance_to_plane(
             plane_normal=plane_normal,
         )
     )
+
+def needle_tip(origin: np.ndarray, direction: np.ndarray, insertion_length: float) -> np.ndarray:
+    """
+    Calcule la position de la pointe d'une aiguille.
+
+    Parameters
+    ----------
+    origin:
+        Point d'entrée de l'aiguille, de forme (3,).
+
+    direction:
+        Direction de l'aiguille, de forme (3,).
+        La fonction normalise automatiquement cette direction.
+
+    insertion_length:
+        Longueur insérée. Elle doit être positive ou nulle.
+
+    Returns
+    -------
+    np.ndarray
+        Position 3D de la pointe.
+
+    Raises
+    ------
+    ValueError
+        Si la longueur insérée est négative ou si la direction
+        est un vecteur nul.
+    """
+    origin = np.asarray(origin, dtype=float)
+    direction = normalize(direction)
+
+    if insertion_length < 0:
+        raise ValueError(
+            "La longueur d'insertion ne peut pas être négative."
+        )
+
+    return origin + insertion_length * direction
+
+
+def point_on_needle(origin: np.ndarray, direction: np.ndarray, distance: float) -> np.ndarray:
+    """
+    Calcule un point situé sur l'axe de l'aiguille.
+
+    Parameters
+    ----------
+    origin:
+        Origine du segment représentant l'aiguille.
+
+    direction:
+        Direction de l'aiguille.
+
+    distance:
+        Distance entre l'origine et le point recherché.
+
+    Returns
+    -------
+    np.ndarray
+        Position 3D du point.
+    """
+    origin = np.asarray(origin, dtype=float)
+    direction = normalize(direction)
+
+    return origin + distance * direction
