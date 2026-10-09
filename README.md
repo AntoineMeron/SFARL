@@ -538,8 +538,8 @@ Les prochaines fonctions devront permettre de :
 - [x] Calculer une distance signée au plan
 - [x] Calculer une distance géométrique au plan
 - [x] Tester les deux côtés du plan
-- [ ] Représenter l'aiguille comme un segment
-- [ ] Calculer la pointe de l'aiguille
+- [x] Représenter l'aiguille comme un segment
+- [x] Calculer la pointe de l'aiguille
 - [ ] Calculer l'angle hors-plan
 - [ ] Calculer l'intersection segment-plan
 - [ ] Modéliser l'encombrement de la sonde
