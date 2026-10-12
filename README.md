@@ -555,11 +555,11 @@ Les prochaines fonctions devront permettre de :
 
 ### Étape 3 - Poses et images synthétiques
 
-- [ ] Introduire les matrices homogènes 4 x 4
-- [ ] Transformer les objets entre les différents repères
-- [ ] Générer des poses connues
-- [ ] Générer des images ArUco synthétiques
-- [ ] Comparer la pose estimée à la vérité terrain
+- [x] Introduire les matrices homogènes 4 x 4
+- [x] Transformer les objets entre les différents repères
+- [x] Générer des poses connues
+- [x] Générer des images ArUco synthétiques
+- [x] Comparer la pose estimée à la vérité terrain
 
 ### Étape 4 - Chaîne réelle
 
