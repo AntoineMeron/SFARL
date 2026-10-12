@@ -548,10 +548,10 @@ Les prochaines fonctions devront permettre de :
 
 ### Étape 2 - Visualisation
 
-- [ ] Afficher la sonde et son plan
-- [ ] Afficher le segment représentant l'aiguille
-- [ ] Afficher la pointe et le point d'intersection
-- [ ] Ajouter une visualisation 3D interactive
+- [x] Afficher la sonde et son plan
+- [x] Afficher le segment représentant l'aiguille
+- [x] Afficher la pointe et le point d'intersection
+- [x] Ajouter une visualisation 3D interactive
 
 ### Étape 3 - Poses et images synthétiques
 
