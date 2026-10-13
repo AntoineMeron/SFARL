@@ -11,10 +11,16 @@ from src.geometry import (
     needle_tip,
     normalize,
     point_is_in_ultrasound_field,
-    segment_intersects_field_xz,
+    segment_intersects_field_volume,
     segment_plane_intersection,
     signed_distance_to_plane,
+    skin_entry_point,
 )
+
+
+# Composante minimale de la direction selon zS pour considérer que
+# l'aiguille s'enfonce dans le fantôme.
+DEPTH_DIRECTION_TOLERANCE = 1e-9
 
 
 class NeedleVisibility(Enum):
@@ -44,13 +50,34 @@ class ClassificationResult:
 
     out_of_plane_angle_degrees: float
 
+    # Croisement du segment avec le plan central yS = 0.
     intersection_point: np.ndarray | None
     intersection_distance: float | None
 
     entry_is_clear: bool
+
+    # True si le segment touche le volume observé
+    # (tranche |yS| <= tolérance, dans les limites du champ).
     segment_intersects_field: bool
 
     reason: str
+
+    # Point où l'axe de l'aiguille traverse la surface zS = 0.
+    entry_point: np.ndarray | None = None
+    entry_distance: float | None = None
+
+    # Premier contact du segment avec le volume observé.
+    field_contact_point: np.ndarray | None = None
+    field_contact_distance: float | None = None
+
+    goes_into_phantom: bool = True
+
+    # Paramètres du modèle, conservés pour la visualisation.
+    distance_tolerance: float = 3.0
+    field_width: float | None = None
+    field_depth: float | None = None
+    probe_width: float | None = None
+    probe_length: float | None = None
 
 
 def classify_needle(
@@ -65,6 +92,7 @@ def classify_needle(
     probe_safety_margin: float = 2.0,
     surface_tolerance: float = 1.0,
     enforce_probe_clearance: bool = True,
+    probe_length: float | None = 20.0,
 ) -> ClassificationResult:
     """
     Classifie une aiguille exprimée dans le repère de la sonde.
@@ -73,23 +101,35 @@ def classify_needle(
 
         xS : axe horizontal dans l'image ;
         yS : axe hors du plan ;
-        zS : profondeur.
+        zS : profondeur (zS = 0 : surface du fantôme).
 
-    Le plan échographique est :
+    Le plan échographique est yS = 0. La zone observée est une
+    tranche d'épaisseur 2 * distance_tolerance autour de ce plan,
+    limitée à |xS| <= field_width / 2 et 0 <= zS <= field_depth.
 
-        yS = 0
+    Conditions préalables (sinon NON_VISIBLE)
+    -----------------------------------------
+    - l'aiguille est dirigée vers la profondeur (uz > 0) ;
+    - sa pointe atteint la surface du fantôme (zS = 0) ;
+    - son point d'entrée sur la peau, calculé par intersection de
+      son axe avec zS = 0, n'est pas sous l'empreinte rectangulaire
+      de la sonde (largeur probe_width selon xS, longueur
+      probe_length selon yS, plus la marge de sécurité).
+      Cette dernière condition est désactivable avec
+      enforce_probe_clearance=False.
 
     Classification
     --------------
     IN_PLANE :
         - origine et pointe dans la bande de tolérance ;
         - angle hors-plan inférieur à la tolérance ;
-        - segment intersectant le champ xS-zS.
+        - segment touchant la zone observée.
 
     OUT_OF_PLANE :
-        - segment coupant le plan yS = 0 ;
-        - intersection située dans le champ échographique ;
-        - aiguille non classée IN_PLANE.
+        - segment touchant la zone observée sans être IN_PLANE.
+          Le segment peut traverser le plan central ou s'arrêter
+          dans la tranche : dans les deux cas il apparaît dans
+          l'image, au moins comme un point.
 
     NON_VISIBLE :
         - aucun des critères précédents n'est satisfait.
@@ -97,38 +137,44 @@ def classify_needle(
     Parameters
     ----------
     origin_probe:
-        Origine du segment inséré, dans le repère sonde.
+        Origine du segment inséré, dans le repère sonde. Ce n'est
+        pas obligatoirement un point de la surface : le point
+        d'entrée sur la peau est calculé à partir de l'axe.
 
     direction_probe:
-        Direction de l'aiguille, dans le repère sonde.
+        Direction de l'aiguille (de l'origine vers la pointe).
 
     insertion_length:
-        Longueur insérée.
+        Longueur du segment, de l'origine à la pointe.
 
     field_width:
-        Largeur du champ échographique.
+        Largeur du champ échographique selon xS.
 
     field_depth:
         Profondeur maximale du champ.
 
     distance_tolerance:
-        Distance maximale admise au plan.
+        Demi-épaisseur de la zone observée autour du plan.
 
     angle_tolerance_degrees:
         Angle hors-plan maximal pour IN_PLANE.
 
     probe_width:
-        Largeur physique de la sonde.
+        Largeur physique de la sonde selon xS.
 
     probe_safety_margin:
         Marge entre la sonde et le point d'entrée.
 
     surface_tolerance:
-        Tolérance sur la position de la surface zS = 0.
+        Si abs(zS) de l'origine est inférieur à cette valeur,
+        l'origine est considérée comme étant le point d'entrée.
 
     enforce_probe_clearance:
-        Si True, un point d'entrée sous la sonde entraîne
-        une classification NON_VISIBLE.
+        Si True, une entrée sous la sonde donne NON_VISIBLE.
+
+    probe_length:
+        Longueur physique de la sonde selon yS. None : sonde
+        supposée infinie selon yS.
     """
     if insertion_length < 0:
         raise ValueError(
@@ -184,35 +230,36 @@ def classify_needle(
         degrees=True,
     )
 
-    entry_is_clear = entry_point_is_clear_of_probe(
-        entry_point_probe=origin,
-        probe_width=probe_width,
-        safety_margin=probe_safety_margin,
+    # ------------------------------------------------------------
+    # Entrée sur la peau et pénétration dans le fantôme
+    # ------------------------------------------------------------
+    entry = skin_entry_point(
+        origin=origin,
+        direction=direction,
         surface_tolerance=surface_tolerance,
     )
 
-    segment_intersects_field = (
-        segment_intersects_field_xz(
-            segment_start=origin,
-            segment_end=tip,
-            field_width=field_width,
-            field_depth=field_depth,
+    if entry is None:
+        entry_point = None
+        entry_distance = None
+        entry_is_clear = False
+    else:
+        entry_point, entry_distance = entry
+        entry_is_clear = entry_point_is_clear_of_probe(
+            entry_point_probe=entry_point,
+            probe_width=probe_width,
+            safety_margin=probe_safety_margin,
+            surface_tolerance=surface_tolerance,
+            probe_length=probe_length,
         )
+
+    goes_into_phantom = bool(
+        direction[2] > DEPTH_DIRECTION_TOLERANCE
     )
 
-    origin_is_close_to_plane = (
-        abs(origin_signed_distance)
-        <= distance_tolerance
-    )
-
-    tip_is_close_to_plane = (
-        abs(tip_signed_distance)
-        <= distance_tolerance
-    )
-
-    angle_is_in_plane = (
-        out_of_plane_angle_degrees
-        <= angle_tolerance_degrees
+    tip_reaches_surface = bool(
+        entry_distance is not None
+        and entry_distance <= insertion_length + 1e-9
     )
 
     clearance_is_valid = (
@@ -220,38 +267,32 @@ def classify_needle(
         or not enforce_probe_clearance
     )
 
-    # Premier cas : aiguille IN_PLANE.
-    if (
-        origin_is_close_to_plane
-        and tip_is_close_to_plane
-        and angle_is_in_plane
-        and segment_intersects_field
-        and clearance_is_valid
-    ):
-        return ClassificationResult(
-            visibility=NeedleVisibility.IN_PLANE,
-            origin=origin,
-            tip=tip,
-            direction=direction,
-            origin_signed_distance=origin_signed_distance,
-            tip_signed_distance=tip_signed_distance,
-            out_of_plane_angle_degrees=(
-                out_of_plane_angle_degrees
-            ),
-            intersection_point=None,
-            intersection_distance=None,
-            entry_is_clear=entry_is_clear,
-            segment_intersects_field=(
-                segment_intersects_field
-            ),
-            reason=(
-                "L'aiguille est proche du plan sur toute sa "
-                "longueur, son angle hors-plan est faible et "
-                "sa projection traverse le champ échographique."
-            ),
+    # ------------------------------------------------------------
+    # Zone observée
+    # ------------------------------------------------------------
+    (
+        segment_intersects_field,
+        field_fraction_in,
+        _field_fraction_out,
+    ) = segment_intersects_field_volume(
+        segment_start=origin,
+        segment_end=tip,
+        field_width=field_width,
+        field_depth=field_depth,
+        plane_tolerance=distance_tolerance,
+    )
+
+    field_contact_point = None
+    field_contact_distance = None
+
+    if segment_intersects_field and field_fraction_in is not None:
+        field_contact_point = (
+            origin + field_fraction_in * (tip - origin)
+        )
+        field_contact_distance = float(
+            field_fraction_in * insertion_length
         )
 
-    # Deuxième cas : recherche d'une intersection OUT_OF_PLANE.
     (
         has_intersection,
         intersection_point,
@@ -276,13 +317,32 @@ def classify_needle(
             )
         )
 
-    if (
-        has_intersection
-        and intersection_is_in_field
-        and clearance_is_valid
-    ):
+    origin_is_close_to_plane = (
+        abs(origin_signed_distance)
+        <= distance_tolerance
+    )
+
+    tip_is_close_to_plane = (
+        abs(tip_signed_distance)
+        <= distance_tolerance
+    )
+
+    angle_is_in_plane = (
+        out_of_plane_angle_degrees
+        <= angle_tolerance_degrees
+    )
+
+    penetrates_phantom = (
+        goes_into_phantom and tip_reaches_surface
+    )
+
+    def build_result(
+        visibility: NeedleVisibility,
+        reason: str,
+        report_plane_intersection: bool = True,
+    ) -> ClassificationResult:
         return ClassificationResult(
-            visibility=NeedleVisibility.OUT_OF_PLANE,
+            visibility=visibility,
             origin=origin,
             tip=tip,
             direction=direction,
@@ -291,33 +351,113 @@ def classify_needle(
             out_of_plane_angle_degrees=(
                 out_of_plane_angle_degrees
             ),
-            intersection_point=intersection_point,
-            intersection_distance=intersection_distance,
+            intersection_point=(
+                intersection_point
+                if report_plane_intersection
+                else None
+            ),
+            intersection_distance=(
+                intersection_distance
+                if report_plane_intersection
+                else None
+            ),
             entry_is_clear=entry_is_clear,
-            segment_intersects_field=True,
+            segment_intersects_field=segment_intersects_field,
+            reason=reason,
+            entry_point=entry_point,
+            entry_distance=entry_distance,
+            field_contact_point=field_contact_point,
+            field_contact_distance=field_contact_distance,
+            goes_into_phantom=goes_into_phantom,
+            distance_tolerance=distance_tolerance,
+            field_width=field_width,
+            field_depth=field_depth,
+            probe_width=probe_width,
+            probe_length=probe_length,
+        )
+
+    # ------------------------------------------------------------
+    # Cas IN_PLANE
+    # ------------------------------------------------------------
+    if (
+        penetrates_phantom
+        and clearance_is_valid
+        and origin_is_close_to_plane
+        and tip_is_close_to_plane
+        and angle_is_in_plane
+        and segment_intersects_field
+    ):
+        return build_result(
+            NeedleVisibility.IN_PLANE,
             reason=(
+                "L'aiguille reste dans la bande de "
+                f"±{distance_tolerance:g} mm autour du plan sur "
+                "toute sa longueur, son angle hors-plan est "
+                "faible et elle traverse le champ échographique."
+            ),
+            report_plane_intersection=False,
+        )
+
+    # ------------------------------------------------------------
+    # Cas OUT_OF_PLANE
+    # ------------------------------------------------------------
+    if (
+        penetrates_phantom
+        and clearance_is_valid
+        and segment_intersects_field
+    ):
+        if has_intersection and intersection_is_in_field:
+            reason = (
                 "L'aiguille coupe le plan échographique en un "
                 "point situé dans les limites du champ."
-            ),
+            )
+        else:
+            reason = (
+                "L'aiguille pénètre dans la zone observée "
+                f"(tranche de ±{distance_tolerance:g} mm) sans "
+                "traverser le plan central : elle apparaît dans "
+                "l'image, au moins comme un point."
+            )
+
+        return build_result(
+            NeedleVisibility.OUT_OF_PLANE,
+            reason=reason,
         )
 
-    # Dernier cas : aiguille non visible.
-    if enforce_probe_clearance and not entry_is_clear:
+    # ------------------------------------------------------------
+    # Cas NON_VISIBLE : on explique la première cause rencontrée
+    # ------------------------------------------------------------
+    if not goes_into_phantom:
         reason = (
-            "Le point d'entrée est incompatible avec "
-            "l'encombrement physique de la sonde."
+            "L'aiguille n'est pas dirigée vers la profondeur "
+            "du fantôme (composante uz <= 0)."
         )
 
-    elif not segment_intersects_field and not has_intersection:
+    elif entry is None:
         reason = (
-            "Le segment ne traverse ni le plan ni les limites "
-            "du champ échographique."
+            "Le point d'entrée sur la peau est indéterminé : "
+            "l'aiguille est parallèle à la surface, à distance "
+            "de celle-ci."
+        )
+
+    elif not tip_reaches_surface:
+        reason = (
+            "La pointe n'atteint pas la surface du fantôme "
+            "(zS = 0) : l'aiguille n'a pas pénétré."
+        )
+
+    elif not clearance_is_valid:
+        reason = (
+            "Le point d'entrée sur la peau "
+            f"(xS = {entry_point[0]:.1f}, "
+            f"yS = {entry_point[1]:.1f} mm) est sous l'empreinte "
+            "de la sonde."
         )
 
     elif has_intersection and not intersection_is_in_field:
         reason = (
-            "Le segment coupe le plan, mais le point "
-            "d'intersection est hors du champ échographique."
+            "Le segment coupe le plan, mais en dehors des "
+            "limites du champ échographique."
         )
 
     elif (
@@ -327,30 +467,17 @@ def classify_needle(
     ):
         reason = (
             "L'aiguille est presque parallèle au plan, "
-            "mais elle est décalée hors de celui-ci."
+            "mais elle est décalée hors de la zone observée."
         )
 
     else:
         reason = (
-            "L'aiguille ne satisfait pas les conditions "
-            "de visibilité dans le champ échographique."
+            "Le segment ne traverse pas la zone observée "
+            f"(tranche de ±{distance_tolerance:g} mm dans les "
+            "limites du champ)."
         )
 
-    return ClassificationResult(
-        visibility=NeedleVisibility.NON_VISIBLE,
-        origin=origin,
-        tip=tip,
-        direction=direction,
-        origin_signed_distance=origin_signed_distance,
-        tip_signed_distance=tip_signed_distance,
-        out_of_plane_angle_degrees=(
-            out_of_plane_angle_degrees
-        ),
-        intersection_point=intersection_point,
-        intersection_distance=intersection_distance,
-        entry_is_clear=entry_is_clear,
-        segment_intersects_field=(
-            segment_intersects_field
-        ),
+    return build_result(
+        NeedleVisibility.NON_VISIBLE,
         reason=reason,
     )

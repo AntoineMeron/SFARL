@@ -18,45 +18,39 @@ COLORS = {
 
 def set_axes_equal(ax) -> None:
     """
-    Impose la même échelle sur les axes x, y et z.
+    Impose la même étendue sur les axes x, y et z et un rapport
+    d'aspect 1:1:1.
 
-    Matplotlib n'utilise pas automatiquement la même
-    échelle sur les trois axes d'un graphique 3D.
-    Sans cette fonction, les angles et les distances
-    peuvent sembler déformés.
+    Matplotlib n'utilise pas automatiquement la même échelle sur
+    les trois axes d'un graphique 3D. Sans cette fonction, les
+    angles et les distances semblent déformés.
+
+    Le sens de chaque axe est conservé : un axe inversé (limites
+    décroissantes) le reste.
     """
-    x_limits = ax.get_xlim3d()
-    y_limits = ax.get_ylim3d()
-    z_limits = ax.get_zlim3d()
+    axes = (
+        (ax.get_xlim3d, ax.set_xlim3d),
+        (ax.get_ylim3d, ax.set_ylim3d),
+        (ax.get_zlim3d, ax.set_zlim3d),
+    )
 
-    x_range = abs(x_limits[1] - x_limits[0])
-    y_range = abs(y_limits[1] - y_limits[0])
-    z_range = abs(z_limits[1] - z_limits[0])
-
-    x_middle = np.mean(x_limits)
-    y_middle = np.mean(y_limits)
-    z_middle = np.mean(z_limits)
+    limits = [getter() for getter, _ in axes]
 
     plot_radius = 0.5 * max(
-        x_range,
-        y_range,
-        z_range,
+        abs(upper - lower) for lower, upper in limits
     )
 
-    ax.set_xlim3d(
-        x_middle - plot_radius,
-        x_middle + plot_radius,
-    )
+    for (lower, upper), (_, setter) in zip(limits, axes):
+        middle = 0.5 * (lower + upper)
+        is_inverted = lower > upper
 
-    ax.set_ylim3d(
-        y_middle - plot_radius,
-        y_middle + plot_radius,
-    )
+        if is_inverted:
+            setter(middle + plot_radius, middle - plot_radius)
+        else:
+            setter(middle - plot_radius, middle + plot_radius)
 
-    ax.set_zlim3d(
-        z_middle - plot_radius,
-        z_middle + plot_radius,
-    )
+    # Sans cela, la boîte 3D est déformée (4:4:3 par défaut).
+    ax.set_box_aspect((1.0, 1.0, 1.0))
 
 
 def draw_coordinate_system(
@@ -316,16 +310,34 @@ def draw_needle(
         label=f"Aiguille : {result.visibility.value}",
     )
 
-    # Point d'entrée.
+    # Origine du segment suivi.
     ax.scatter(
         origin[0],
         origin[1],
         origin[2],
         color="black",
-        s=55,
+        s=40,
         marker="o",
-        label="Point d'entrée",
+        label="Origine du segment",
     )
+
+    # Point d'entrée sur la peau (zS = 0), s'il diffère de l'origine.
+    if (
+        result.entry_point is not None
+        and np.linalg.norm(result.entry_point - origin) > 1e-6
+    ):
+        entry = result.entry_point
+
+        ax.scatter(
+            entry[0],
+            entry[1],
+            entry[2],
+            color="white",
+            edgecolor="black",
+            s=70,
+            marker="s",
+            label="Entrée sur la peau",
+        )
 
     # Pointe de l'aiguille.
     ax.scatter(
@@ -351,6 +363,23 @@ def draw_needle(
             s=110,
             marker="X",
             label="Intersection avec le plan",
+        )
+
+    elif (
+        result.visibility == NeedleVisibility.OUT_OF_PLANE
+        and result.field_contact_point is not None
+    ):
+        contact = result.field_contact_point
+
+        ax.scatter(
+            contact[0],
+            contact[1],
+            contact[2],
+            color="gold",
+            edgecolor="black",
+            s=110,
+            marker="D",
+            label="Entrée dans la tranche observée",
         )
 
 
@@ -417,6 +446,7 @@ def add_information_box(
         f"{result.origin_signed_distance:.2f} mm\n"
         f"Distance pointe : "
         f"{result.tip_signed_distance:.2f} mm\n"
+        f"Tolérance : ±{result.distance_tolerance:g} mm\n"
         f"Entrée libre : {result.entry_is_clear}"
     )
 
@@ -437,47 +467,74 @@ def add_information_box(
 
 def visualize_classification(
     result: ClassificationResult,
-    field_width: float,
-    field_depth: float,
-    probe_width: float,
-    probe_length: float = 20.0,
+    field_width: float | None = None,
+    field_depth: float | None = None,
+    probe_width: float | None = None,
+    probe_length: float | None = None,
     phantom_width: float = 130.0,
     phantom_length: float = 100.0,
     show_projection: bool = True,
     show_coordinates: bool = True,
+    show: bool = True,
+    save_path: str | None = None,
 ) -> None:
     """
     Affiche une scène 3D complète.
+
+    Les dimensions du champ et de la sonde sont lues dans le
+    résultat de classification, ce qui garantit que la figure
+    montre exactement le modèle utilisé pour classer. Les
+    paramètres field_width, field_depth, probe_width et
+    probe_length ne servent qu'à les remplacer.
+
+    La figure respecte le repère physique (xS, yS, zS) :
+    l'axe zS est orienté vers le bas (profondeur) et l'axe yS
+    est inversé en même temps, afin que la vue reste une
+    rotation du repère direct et non une image en miroir.
 
     Parameters
     ----------
     result:
         Résultat retourné par classify_needle.
 
-    field_width:
-        Largeur du champ échographique.
-
-    field_depth:
-        Profondeur du champ échographique.
-
-    probe_width:
-        Largeur physique de la sonde.
-
-    probe_length:
-        Longueur physique de la sonde selon yS.
-
-    phantom_width:
-        Largeur affichée de la surface du fantôme.
-
-    phantom_length:
-        Longueur affichée de la surface du fantôme.
+    phantom_width, phantom_length:
+        Dimensions affichées de la surface du fantôme.
 
     show_projection:
         Affiche la projection de l'aiguille dans le plan.
 
     show_coordinates:
         Affiche les axes xS, yS et zS.
+
+    show:
+        Appelle plt.show().
+
+    save_path:
+        Si renseigné, enregistre la figure dans ce fichier.
     """
+    if field_width is None:
+        field_width = result.field_width
+
+    if field_depth is None:
+        field_depth = result.field_depth
+
+    if probe_width is None:
+        probe_width = result.probe_width
+
+    if probe_length is None:
+        probe_length = result.probe_length
+
+    if probe_length is None:
+        probe_length = 20.0
+
+    if field_width is None or field_depth is None:
+        raise ValueError(
+            "field_width et field_depth sont nécessaires."
+        )
+
+    if probe_width is None:
+        probe_width = 40.0
+
     figure = plt.figure(
         figsize=(11, 8)
     )
@@ -499,10 +556,13 @@ def visualize_classification(
         probe_length=probe_length,
     )
 
+    # L'épaisseur dessinée est celle de la zone observée par le
+    # classifieur : deux fois la tolérance de distance.
     draw_ultrasound_field(
         ax=ax,
         field_width=field_width,
         field_depth=field_depth,
+        field_thickness=2.0 * result.distance_tolerance,
     )
 
     draw_needle(
@@ -538,9 +598,6 @@ def visualize_classification(
     ax.set_ylabel("yS - hors-plan (mm)")
     ax.set_zlabel("zS - profondeur (mm)")
 
-    # zS augmente vers le bas dans l'image échographique.
-    ax.invert_zaxis()
-
     margin = 15.0
 
     ax.set_xlim(
@@ -558,11 +615,19 @@ def visualize_classification(
     y_min = min(y_values) - margin
     y_max = max(y_values) + margin
 
-    ax.set_ylim(y_min, y_max)
+    # yS et zS sont inversés ensemble (rotation de 180 degrés
+    # autour de xS) : zS vers le bas, sans image en miroir.
+    ax.set_ylim(y_max, y_min)
+
+    z_values = [
+        result.origin[2],
+        result.tip[2],
+        field_depth,
+    ]
 
     ax.set_zlim(
-        field_depth + margin,
-        -15.0,
+        max(z_values) + margin,
+        min(-15.0, min(z_values) - margin),
     )
 
     set_axes_equal(ax)
@@ -592,4 +657,9 @@ def visualize_classification(
     ax.grid(True)
 
     plt.tight_layout()
-    plt.show()
+
+    if save_path is not None:
+        figure.savefig(save_path, dpi=130)
+
+    if show:
+        plt.show()

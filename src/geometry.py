@@ -490,24 +490,96 @@ def segment_intersects_field_xz(
     return True
 
 
+def skin_entry_point(
+    origin: np.ndarray,
+    direction: np.ndarray,
+    surface_tolerance: float = 1.0,
+    numerical_tolerance: float = 1e-9,
+) -> tuple[np.ndarray, float] | None:
+    """
+    Calcule le point où l'axe de l'aiguille traverse la surface
+    du fantôme (zS = 0).
+
+    Ce point est le vrai point d'entrée sur la peau. Il n'est pas
+    forcément égal à l'origine du segment : avec des marqueurs
+    ArUco, l'origine suivie peut être le moyeu de l'aiguille,
+    situé au-dessus de la peau, ou un point déjà enfoncé.
+
+    Règles :
+
+    - si l'origine est déjà à la surface (abs(zS) <= surface_tolerance),
+      elle est utilisée telle quelle. Cela évite qu'une petite erreur
+      de mesure sur zS déplace l'entrée de plusieurs centimètres
+      pour une aiguille très rasante ;
+    - sinon, l'entrée est l'intersection de la droite de l'aiguille
+      avec zS = 0 ;
+    - si la droite est parallèle à la surface sans être dessus,
+      aucun point d'entrée n'existe : la fonction retourne None.
+
+    Returns
+    -------
+    tuple | None
+        (point d'entrée, abscisse t le long de l'aiguille mesurée
+        depuis l'origine). t < 0 : l'entrée est en arrière de
+        l'origine (origine déjà enfoncée). t > 0 : l'entrée est
+        devant l'origine (origine au-dessus de la peau).
+    """
+    if surface_tolerance < 0:
+        raise ValueError(
+            "La tolérance de surface ne peut pas être négative."
+        )
+
+    origin = as_vector_3d(origin, "origin")
+    direction = normalize(
+        as_vector_3d(direction, "direction")
+    )
+
+    if abs(origin[2]) <= surface_tolerance:
+        return origin.copy(), 0.0
+
+    if abs(direction[2]) <= numerical_tolerance:
+        return None
+
+    parameter = float(-origin[2] / direction[2])
+
+    return origin + parameter * direction, parameter
+
+
 def entry_point_is_clear_of_probe(
     entry_point_probe: np.ndarray,
     probe_width: float,
     safety_margin: float = 0.0,
     surface_tolerance: float = 1.0,
+    probe_length: float | None = None,
 ) -> bool:
     """
     Vérifie que le point d'entrée n'est pas sous la sonde.
 
-    La sonde est approximée par un rectangle centré sur xS = 0
-    et posé sur la surface zS = 0.
+    La sonde est un rectangle posé sur la surface zS = 0,
+    centré sur l'origine du repère :
 
-    La zone interdite selon xS est :
+        largeur  probe_width  selon xS ;
+        longueur probe_length selon yS.
 
-        abs(xS) < probe_width / 2 + safety_margin
+    Le point est sous la sonde si :
 
-    La contrainte ne s'applique qu'aux points proches de la
-    surface, c'est-à-dire lorsque abs(zS) <= surface_tolerance.
+        abs(xS) < probe_width  / 2 + safety_margin
+        ET
+        abs(yS) < probe_length / 2 + safety_margin
+
+    Il est donc libre dès qu'il sort du rectangle par l'un des
+    deux côtés :
+
+    - côté long (abs(xS) grand) : approche in-plane ;
+    - côté court (abs(yS) grand) : approche out-of-plane.
+
+    Si probe_length vaut None, la sonde est supposée infinie
+    selon yS (ancien modèle : seule la condition sur xS compte).
+
+    La contrainte ne s'applique qu'aux points situés à la surface
+    (abs(zS) <= surface_tolerance). Un point plus profond ou plus
+    haut est rejeté : il faut d'abord calculer le point d'entrée
+    avec skin_entry_point.
 
     Parameters
     ----------
@@ -518,20 +590,22 @@ def entry_point_is_clear_of_probe(
         Largeur physique de la sonde selon xS.
 
     safety_margin:
-        Marge supplémentaire entre la sonde et l'entrée.
+        Marge supplémentaire autour de la sonde.
 
     surface_tolerance:
         Tolérance autour de la surface zS = 0.
 
-    Returns
-    -------
-    bool
-        True si le point d'entrée est compatible avec
-        l'encombrement de la sonde.
+    probe_length:
+        Longueur physique de la sonde selon yS (None : infinie).
     """
     if probe_width <= 0:
         raise ValueError(
             "La largeur de la sonde doit être positive."
+        )
+
+    if probe_length is not None and probe_length <= 0:
+        raise ValueError(
+            "La longueur de la sonde doit être positive."
         )
 
     if safety_margin < 0:
@@ -550,18 +624,103 @@ def entry_point_is_clear_of_probe(
     )
 
     x_coordinate = entry_point_probe[0]
+    y_coordinate = entry_point_probe[1]
     z_coordinate = entry_point_probe[2]
 
-    # Si le point n'est pas situé à la surface, le modèle
-    # d'encombrement ne permet pas de valider l'insertion.
     if abs(z_coordinate) > surface_tolerance:
         return False
 
-    forbidden_half_width = (
-        probe_width / 2.0
-        + safety_margin
+    forbidden_half_width = probe_width / 2.0 + safety_margin
+
+    is_outside_in_x = abs(x_coordinate) >= forbidden_half_width
+
+    if probe_length is None:
+        return bool(is_outside_in_x)
+
+    forbidden_half_length = probe_length / 2.0 + safety_margin
+
+    is_outside_in_y = abs(y_coordinate) >= forbidden_half_length
+
+    return bool(is_outside_in_x or is_outside_in_y)
+
+
+def segment_intersects_field_volume(
+    segment_start: np.ndarray,
+    segment_end: np.ndarray,
+    field_width: float,
+    field_depth: float,
+    plane_tolerance: float,
+    numerical_tolerance: float = 1e-9,
+) -> tuple[bool, float | None, float | None]:
+    """
+    Vérifie si un segment traverse le volume observé par la sonde.
+
+    Le volume est le même que celui de point_is_in_ultrasound_field :
+
+        -field_width / 2 <= xS <= field_width / 2
+        -plane_tolerance <= yS <= plane_tolerance
+        0 <= zS <= field_depth
+
+    Contrairement à un test de croisement du plan yS = 0, ce test
+    détecte aussi une aiguille dont la pointe s'arrête dans la
+    tranche d'épaisseur 2 * plane_tolerance sans avoir traversé
+    le plan central : elle est visible dans le faisceau.
+
+    Returns
+    -------
+    tuple
+        - bool : True si le segment touche le volume ;
+        - float | None : fraction (entre 0 et 1) du segment où il
+          entre dans le volume ;
+        - float | None : fraction où il en sort.
+    """
+    if field_width <= 0:
+        raise ValueError(
+            "La largeur du champ doit être strictement positive."
+        )
+
+    if field_depth <= 0:
+        raise ValueError(
+            "La profondeur du champ doit être strictement positive."
+        )
+
+    if plane_tolerance < 0:
+        raise ValueError(
+            "La tolérance au plan ne peut pas être négative."
+        )
+
+    start = as_vector_3d(segment_start, "segment_start")
+    end = as_vector_3d(segment_end, "segment_end")
+
+    bounds = (
+        (-field_width / 2.0, field_width / 2.0),
+        (-plane_tolerance, plane_tolerance),
+        (0.0, field_depth),
     )
 
-    return bool(
-        abs(x_coordinate) >= forbidden_half_width
-    )
+    parameter_min = 0.0
+    parameter_max = 1.0
+
+    for axis, (lower, upper) in enumerate(bounds):
+        delta = end[axis] - start[axis]
+
+        # Segment parallèle aux faces de cet axe.
+        if abs(delta) <= numerical_tolerance:
+            if start[axis] < lower or start[axis] > upper:
+                return False, None, None
+
+            continue
+
+        parameter_a = (lower - start[axis]) / delta
+        parameter_b = (upper - start[axis]) / delta
+
+        if parameter_a > parameter_b:
+            parameter_a, parameter_b = parameter_b, parameter_a
+
+        parameter_min = max(parameter_min, parameter_a)
+        parameter_max = min(parameter_max, parameter_b)
+
+        if parameter_min > parameter_max:
+            return False, None, None
+
+    return True, float(parameter_min), float(parameter_max)

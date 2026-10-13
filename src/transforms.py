@@ -67,8 +67,13 @@ def rotation_matrix_from_euler(
 
         R = Rz @ Ry @ Rx
 
-    Cela signifie que les rotations locales sont appliquées
-    dans l'ordre x, puis y, puis z.
+    Appliquée à un vecteur, cette matrice effectue d'abord la
+    rotation autour de l'axe x, puis autour de y, puis autour de z.
+    Les trois axes sont ceux du repère FIXE (rotations
+    extrinsèques) : ce ne sont pas des rotations successives
+    autour des axes du repère déjà tourné (intrinsèques). Les
+    rotations intrinsèques x, y', z'' correspondraient à
+    Rx @ Ry @ Rz.
 
     Attention
     ---------
