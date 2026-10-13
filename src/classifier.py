@@ -50,7 +50,8 @@ class ClassificationResult:
 
     out_of_plane_angle_degrees: float
 
-    # Croisement du segment avec le plan central yS = 0.
+    # Croisement du segment inséré avec le plan central yS = 0
+    # (distance mesurée depuis inserted_start).
     intersection_point: np.ndarray | None
     intersection_distance: float | None
 
@@ -66,11 +67,17 @@ class ClassificationResult:
     entry_point: np.ndarray | None = None
     entry_distance: float | None = None
 
-    # Premier contact du segment avec le volume observé.
+    # Premier contact du segment inséré avec le volume observé
+    # (distance mesurée depuis inserted_start).
     field_contact_point: np.ndarray | None = None
     field_contact_distance: float | None = None
 
     goes_into_phantom: bool = True
+
+    # Début du segment réellement inséré (= entrée cutanée) et sa
+    # distance signée au plan. Le segment inséré va de ce point à tip.
+    inserted_start: np.ndarray | None = None
+    inserted_start_signed_distance: float | None = None
 
     # Paramètres du modèle, conservés pour la visualisation.
     distance_tolerance: float = 3.0
@@ -107,12 +114,28 @@ def classify_needle(
     tranche d'épaisseur 2 * distance_tolerance autour de ce plan,
     limitée à |xS| <= field_width / 2 et 0 <= zS <= field_depth.
 
+    Segment inséré
+    --------------
+    origin_probe est un point de référence quelconque de l'axe de
+    l'aiguille (marqueur, moyeu, point déjà enfoncé…). Le segment
+    réellement inséré commence au point d'entrée sur la peau E,
+    intersection de l'axe avec zS = 0, et se termine à la pointe :
+
+        pointe = E + insertion_length * direction
+
+    insertion_length est donc la longueur insérée mesurée depuis la
+    peau, et non la distance entre origin_probe et la pointe. Si
+    origin_probe est à moins de surface_tolerance de la surface, E
+    est confondu avec origin_probe.
+
+    Si l'axe est parallèle à la surface et à distance de celle-ci,
+    il n'y a pas de point d'entrée : le segment est alors compté
+    depuis origin_probe, et l'aiguille est NON_VISIBLE.
+
     Conditions préalables (sinon NON_VISIBLE)
     -----------------------------------------
     - l'aiguille est dirigée vers la profondeur (uz > 0) ;
-    - sa pointe atteint la surface du fantôme (zS = 0) ;
-    - son point d'entrée sur la peau, calculé par intersection de
-      son axe avec zS = 0, n'est pas sous l'empreinte rectangulaire
+    - son point d'entrée sur la peau n'est pas sous l'empreinte rectangulaire
       de la sonde (largeur probe_width selon xS, longueur
       probe_length selon yS, plus la marge de sécurité).
       Cette dernière condition est désactivable avec
@@ -137,15 +160,16 @@ def classify_needle(
     Parameters
     ----------
     origin_probe:
-        Origine du segment inséré, dans le repère sonde. Ce n'est
-        pas obligatoirement un point de la surface : le point
-        d'entrée sur la peau est calculé à partir de l'axe.
+        Point de référence de l'axe de l'aiguille, dans le repère
+        sonde. Ce n'est pas obligatoirement un point de la surface :
+        le point d'entrée sur la peau est calculé à partir de l'axe.
 
     direction_probe:
         Direction de l'aiguille (de l'origine vers la pointe).
 
     insertion_length:
-        Longueur du segment, de l'origine à la pointe.
+        Longueur insérée, mesurée le long de l'axe depuis le point
+        d'entrée sur la peau jusqu'à la pointe.
 
     field_width:
         Largeur du champ échographique selon xS.
@@ -168,6 +192,7 @@ def classify_needle(
     surface_tolerance:
         Si abs(zS) de l'origine est inférieur à cette valeur,
         l'origine est considérée comme étant le point d'entrée.
+        Sert aussi de tolérance sur zS pour l'empreinte de la sonde.
 
     enforce_probe_clearance:
         Si True, une entrée sous la sonde donne NON_VISIBLE.
@@ -204,22 +229,10 @@ def classify_needle(
         )
     )
 
-    tip = needle_tip(
-        origin=origin,
-        direction=direction,
-        insertion_length=insertion_length,
-    )
-
     plane_origin = np.zeros(3)
 
     origin_signed_distance = signed_distance_to_plane(
         point=origin,
-        plane_origin=plane_origin,
-        plane_normal=PROBE_PLANE_NORMAL,
-    )
-
-    tip_signed_distance = signed_distance_to_plane(
-        point=tip,
         plane_origin=plane_origin,
         plane_normal=PROBE_PLANE_NORMAL,
     )
@@ -257,9 +270,29 @@ def classify_needle(
         direction[2] > DEPTH_DIRECTION_TOLERANCE
     )
 
-    tip_reaches_surface = bool(
-        entry_distance is not None
-        and entry_distance <= insertion_length + 1e-9
+    # Le segment inséré commence à la peau et finit à la pointe.
+    # Sans point d'entrée (axe parallèle à la surface, à distance),
+    # on le compte depuis l'origine.
+    inserted_start = (
+        entry_point if entry_point is not None else origin
+    )
+
+    tip = needle_tip(
+        origin=inserted_start,
+        direction=direction,
+        insertion_length=insertion_length,
+    )
+
+    inserted_start_signed_distance = signed_distance_to_plane(
+        point=inserted_start,
+        plane_origin=plane_origin,
+        plane_normal=PROBE_PLANE_NORMAL,
+    )
+
+    tip_signed_distance = signed_distance_to_plane(
+        point=tip,
+        plane_origin=plane_origin,
+        plane_normal=PROBE_PLANE_NORMAL,
     )
 
     clearance_is_valid = (
@@ -275,7 +308,7 @@ def classify_needle(
         field_fraction_in,
         _field_fraction_out,
     ) = segment_intersects_field_volume(
-        segment_start=origin,
+        segment_start=inserted_start,
         segment_end=tip,
         field_width=field_width,
         field_depth=field_depth,
@@ -287,7 +320,8 @@ def classify_needle(
 
     if segment_intersects_field and field_fraction_in is not None:
         field_contact_point = (
-            origin + field_fraction_in * (tip - origin)
+            inserted_start
+            + field_fraction_in * (tip - inserted_start)
         )
         field_contact_distance = float(
             field_fraction_in * insertion_length
@@ -298,7 +332,7 @@ def classify_needle(
         intersection_point,
         intersection_distance,
     ) = segment_plane_intersection(
-        segment_origin=origin,
+        segment_origin=inserted_start,
         segment_direction=direction,
         segment_length=insertion_length,
         plane_origin=plane_origin,
@@ -317,8 +351,8 @@ def classify_needle(
             )
         )
 
-    origin_is_close_to_plane = (
-        abs(origin_signed_distance)
+    start_is_close_to_plane = (
+        abs(inserted_start_signed_distance)
         <= distance_tolerance
     )
 
@@ -333,7 +367,7 @@ def classify_needle(
     )
 
     penetrates_phantom = (
-        goes_into_phantom and tip_reaches_surface
+        goes_into_phantom and entry is not None
     )
 
     def build_result(
@@ -369,6 +403,10 @@ def classify_needle(
             field_contact_point=field_contact_point,
             field_contact_distance=field_contact_distance,
             goes_into_phantom=goes_into_phantom,
+            inserted_start=inserted_start,
+            inserted_start_signed_distance=(
+                inserted_start_signed_distance
+            ),
             distance_tolerance=distance_tolerance,
             field_width=field_width,
             field_depth=field_depth,
@@ -382,7 +420,7 @@ def classify_needle(
     if (
         penetrates_phantom
         and clearance_is_valid
-        and origin_is_close_to_plane
+        and start_is_close_to_plane
         and tip_is_close_to_plane
         and angle_is_in_plane
         and segment_intersects_field
@@ -440,12 +478,6 @@ def classify_needle(
             "de celle-ci."
         )
 
-    elif not tip_reaches_surface:
-        reason = (
-            "La pointe n'atteint pas la surface du fantôme "
-            "(zS = 0) : l'aiguille n'a pas pénétré."
-        )
-
     elif not clearance_is_valid:
         reason = (
             "Le point d'entrée sur la peau "
@@ -462,7 +494,7 @@ def classify_needle(
 
     elif (
         angle_is_in_plane
-        and not origin_is_close_to_plane
+        and not start_is_close_to_plane
         and not tip_is_close_to_plane
     ):
         reason = (

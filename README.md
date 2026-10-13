@@ -41,24 +41,34 @@ de normale `n = [0, 1, 0]`. Les longueurs sont en millimètres.
 
 ### Aiguille
 
-Segment défini par son origine `OA`, sa direction unitaire `u` (de l'origine
-vers la pointe) et sa longueur `L` :
+L'aiguille est décrite par un **point de référence** `OA` de son axe (marqueur,
+moyeu, point déjà enfoncé… pas forcément sur la peau), sa direction unitaire
+`u` (vers la pointe) et sa **longueur insérée** `L`, mesurée depuis la peau.
 
-```
-A(t) = OA + t·u,   0 <= t <= L        pointe = OA + L·u
-```
-
-L'origine `OA` n'est pas forcément sur la peau (moyeu au-dessus de la peau,
-point déjà enfoncé…). Le **point d'entrée cutané** `E` est l'intersection de
-l'axe de l'aiguille avec `zS = 0` :
+Le **point d'entrée cutané** `E` est l'intersection de l'axe avec `zS = 0` :
 
 ```
 t_E = -OA_z / u_z          E = OA + t_E·u
 ```
 
-Si `|OA_z| <= surface_tolerance`, l'origine est prise telle quelle comme
-entrée (évite qu'une petite erreur sur `zS` déplace l'entrée de plusieurs
-centimètres pour une aiguille rasante).
+Le segment réellement inséré va de `E` à la pointe :
+
+```
+A(t) = E + t·u,   0 <= t <= L        pointe = E + L·u
+```
+
+`L` n'est donc **pas** la distance entre `OA` et la pointe. Exemple : moyeu à
+10 mm au-dessus de la peau, axe à 45°, `L = 80` : la pointe est à 80 mm de la
+peau le long de l'axe (et à 94 mm du moyeu).
+
+Si `|OA_z| <= surface_tolerance`, `OA` est pris tel quel comme entrée (évite
+qu'une petite erreur sur `zS` déplace l'entrée de plusieurs centimètres pour
+une aiguille rasante). Si l'axe est parallèle à la surface et à distance de
+celle-ci, il n'y a pas d'entrée : le segment est compté depuis `OA` et
+l'aiguille est `NON_VISIBLE`.
+
+Si ton système fournit directement la pointe (géométrie marqueur → pointe),
+`L` se déduit de `|pointe − E|`.
 
 ### Distances et angle
 
@@ -96,8 +106,8 @@ La sonde est un rectangle posé sur `zS = 0`, centré sur l'origine :
 
 ### Conditions de pénétration
 
-L'aiguille doit s'enfoncer dans le fantôme : `u_z > 0`, et sa pointe doit
-atteindre la surface (`t_E <= L`). Sinon elle est `NON_VISIBLE`.
+L'aiguille doit s'enfoncer dans le fantôme (`u_z > 0`) et avoir un point
+d'entrée (axe non parallèle à la surface). Sinon elle est `NON_VISIBLE`.
 
 ## Classification
 
@@ -105,13 +115,12 @@ Une fois les conditions de pénétration et d'empreinte satisfaites :
 
 | Classe | Critères |
 |--------|----------|
-| `IN_PLANE` | origine **et** pointe à `|yS| <= distance_tolerance`, angle hors-plan `<= angle_tolerance_degrees`, segment touchant la zone observée |
+| `IN_PLANE` | début du segment inséré (entrée) **et** pointe à `|yS| <= distance_tolerance`, angle hors-plan `<= angle_tolerance_degrees`, segment touchant la zone observée |
 | `OUT_OF_PLANE` | segment touchant la zone observée, sans être `IN_PLANE` (il peut traverser `yS = 0` ou s'arrêter dans la tranche) |
 | `NON_VISIBLE` | tout le reste |
 
 Le champ `reason` du résultat indique la première cause d'un `NON_VISIBLE`
-(aiguille tournée vers la surface, pointe n'atteignant pas la peau, entrée
-sous la sonde, croisement hors champ, aiguille parallèle et décalée…).
+(aiguille tournée vers la surface, entrée sous la sonde, croisement hors champ, aiguille parallèle et décalée…).
 
 Paramètres par défaut de `classify_needle` : `distance_tolerance = 3 mm`,
 `angle_tolerance_degrees = 5°`, `probe_width = 40 mm`, `probe_length = 20 mm`,
@@ -127,7 +136,7 @@ from src.visualization import visualize_classification
 result = classify_needle(
     origin_probe=np.array([0.0, -15.0, 0.0]),     # entrée sur le côté court de la sonde
     direction_probe=np.array([0.0, 0.5, 0.866]),
-    insertion_length=40.0,
+    insertion_length=40.0,                        # longueur insérée depuis la peau
     field_width=40.0,
     field_depth=50.0,
 )

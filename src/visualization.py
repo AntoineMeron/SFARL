@@ -301,14 +301,35 @@ def draw_needle(
     origin = result.origin
     tip = result.tip
 
+    start = (
+        result.inserted_start
+        if result.inserted_start is not None
+        else origin
+    )
+
+    # Partie réellement insérée : de l'entrée cutanée à la pointe.
     ax.plot(
-        [origin[0], tip[0]],
-        [origin[1], tip[1]],
-        [origin[2], tip[2]],
+        [start[0], tip[0]],
+        [start[1], tip[1]],
+        [start[2], tip[2]],
         color=color,
         linewidth=4.0,
-        label=f"Aiguille : {result.visibility.value}",
+        label=f"Aiguille insérée : {result.visibility.value}",
     )
+
+    # Partie située entre l'origine suivie et l'entrée cutanée
+    # (moyeu, marqueur) : hors du fantôme, non comptée dans la
+    # longueur insérée.
+    if np.linalg.norm(start - origin) > 1e-6:
+        ax.plot(
+            [origin[0], start[0]],
+            [origin[1], start[1]],
+            [origin[2], start[2]],
+            color="gray",
+            linewidth=2.0,
+            linestyle="--",
+            label="Axe hors insertion",
+        )
 
     # Origine du segment suivi.
     ax.scatter(
@@ -442,8 +463,8 @@ def add_information_box(
         f"Classe : {result.visibility.value}\n"
         f"Angle hors-plan : "
         f"{result.out_of_plane_angle_degrees:.2f}°\n"
-        f"Distance origine : "
-        f"{result.origin_signed_distance:.2f} mm\n"
+        f"Distance entrée : "
+        f"{(result.inserted_start_signed_distance if result.inserted_start_signed_distance is not None else result.origin_signed_distance):.2f} mm\n"
         f"Distance pointe : "
         f"{result.tip_signed_distance:.2f} mm\n"
         f"Tolérance : ±{result.distance_tolerance:g} mm\n"
@@ -608,6 +629,11 @@ def visualize_classification(
     y_values = [
         result.origin[1],
         result.tip[1],
+        (
+            result.inserted_start[1]
+            if result.inserted_start is not None
+            else result.origin[1]
+        ),
         -probe_length / 2.0,
         probe_length / 2.0,
     ]
