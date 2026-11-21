@@ -1,6 +1,8 @@
 import cv2
 import numpy as np
 
+from camera_settings import open_pair, read_pair
+
 # Dimensions des coins intérieurs du damier (Largeur, Hauteur)
 CHECKERBOARD = (7, 6)
 
@@ -15,25 +17,14 @@ map2x = params["map2x"]
 map2y = params["map2y"]
 
 # Ouverture des caméras avec backend DirectShow
-cap_left = cv2.VideoCapture(1, cv2.CAP_DSHOW)
-cap_right = cv2.VideoCapture(2, cv2.CAP_DSHOW)
-
-# Configuration MJPEG
-fourcc = cv2.VideoWriter_fourcc(*'MJPG')
-cap_left.set(cv2.CAP_PROP_FOURCC, fourcc)
-cap_right.set(cv2.CAP_PROP_FOURCC, fourcc)
-
-cap_left.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
-cap_left.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
-cap_right.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
-cap_right.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
+caps = open_pair()  # autofocus coupé, mêmes réglages que capture.py
 
 # Coin du damier à trianguler (index de 0 à 39 pour un damier 8x5)
 corner_index = 20
 
 while True:
-    ret1, frame_left = cap_left.read()
-    ret2, frame_right = cap_right.read()
+    frame_left, frame_right = read_pair(caps)
+    ret1 = ret2 = frame_left is not None
 
     if not ret1 or not ret2:
         print(f"Erreur flux vidéo -> Gauche: {ret1}, Droite: {ret2}")
@@ -102,6 +93,6 @@ while True:
     if cv2.waitKey(1) & 0xFF == ord('q'):
         break
 
-cap_left.release()
-cap_right.release()
+for cap in caps:
+    cap.release()
 cv2.destroyAllWindows()

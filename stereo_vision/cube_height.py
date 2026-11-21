@@ -35,6 +35,7 @@ import time
 import cv2
 import numpy as np
 
+from camera_settings import open_pair, read_pair
 from aruco_stereo import (
     MedianFilter,
     Plane,
@@ -84,30 +85,7 @@ RECTIFY_MODE = "points"
 MAX_EPIPOLAR_ERROR_PX = 3.0
 MEDIAN_WINDOW = 5
 
-INDEX_LEFT, INDEX_RIGHT = 1, 2
-WIDTH, HEIGHT = 1920, 1080
 # ---------------------------------------------------------------------------
-
-
-def open_cameras():
-    backend = cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY
-    caps = []
-    for index in (INDEX_LEFT, INDEX_RIGHT):
-        cap = cv2.VideoCapture(index, backend)
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, WIDTH)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, HEIGHT)
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)   # l'autofocus invalide la calibration
-        caps.append(cap)
-    return caps
-
-
-def read_pair(caps):
-    # grab() sur les deux PUIS retrieve() : prises de vue au plus près dans le temps
-    if not (caps[0].grab() and caps[1].grab()):
-        return None, None
-    return caps[0].retrieve()[1], caps[1].retrieve()[1]
 
 
 class NeedleTracker:
@@ -357,7 +335,7 @@ def main():
         cv2.waitKey(0)
         return
 
-    caps = open_cameras()
+    caps = open_pair()
     os.makedirs("captures", exist_ok=True)
     with open(args.log, "w", newline="") as log:
         writer = csv.writer(log)

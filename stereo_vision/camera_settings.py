@@ -1,0 +1,60 @@
+"""
+Réglages caméra COMMUNS à tous les scripts (capture, calibration, mesure).
+
+La calibration n'est valable que si les caméras sont exactement dans le même
+état pendant la capture des images de calibration et pendant les mesures :
+même résolution, et surtout MÊME MISE AU POINT. L'autofocus change la focale
+d'une image à l'autre et rend la calibration fausse.
+"""
+
+import os
+
+import cv2
+
+INDEX_LEFT, INDEX_RIGHT = 1, 2
+WIDTH, HEIGHT = 1920, 1080
+
+# Mise au point fixe. None = on coupe seulement l'autofocus (la mise au point
+# reste là où elle est, mais peut changer au redémarrage de la caméra).
+# Pour la fixer : lancer capture.py, régler avec les touches f / g jusqu'à ce
+# que le damier soit net, puis recopier la valeur affichée ici.
+FOCUS = None
+
+
+def open_camera(index):
+    backend = cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY
+    cap = cv2.VideoCapture(index, backend)
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, WIDTH)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, HEIGHT)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)
+    if FOCUS is not None:
+        cap.set(cv2.CAP_PROP_FOCUS, FOCUS)
+    if not cap.isOpened():
+        raise RuntimeError(f"Camera {index} introuvable")
+    return cap
+
+
+def open_pair():
+    caps = [open_camera(INDEX_LEFT), open_camera(INDEX_RIGHT)]
+    for name, cap in zip(("gauche", "droite"), caps):
+        print(f"camera {name} : autofocus={cap.get(cv2.CAP_PROP_AUTOFOCUS):g}, "
+              f"focus={cap.get(cv2.CAP_PROP_FOCUS):g}, "
+              f"{cap.get(cv2.CAP_PROP_FRAME_WIDTH):g}x{cap.get(cv2.CAP_PROP_FRAME_HEIGHT):g}")
+    return caps
+
+
+def read_pair(caps):
+    """grab() sur les deux PUIS retrieve() : prises de vue au plus près dans le temps."""
+    if not (caps[0].grab() and caps[1].grab()):
+        return None, None
+    return caps[0].retrieve()[1], caps[1].retrieve()[1]
+
+
+def change_focus(caps, delta):
+    for cap in caps:
+        cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)
+        cap.set(cv2.CAP_PROP_FOCUS, cap.get(cv2.CAP_PROP_FOCUS) + delta)
+    print("focus :", [cap.get(cv2.CAP_PROP_FOCUS) for cap in caps],
+          "-> a recopier dans FOCUS (camera_settings.py)")

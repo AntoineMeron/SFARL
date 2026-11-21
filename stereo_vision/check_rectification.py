@@ -1,32 +1,16 @@
 import cv2
 import numpy as np
 
+from camera_settings import open_pair, read_pair
+
 # Chargement des paramètres de calibration stéréo
 params = np.load("stereo_params.npz")
 
-# 1. Utilisation du backend DirectShow (CAP_DSHOW) pour autoriser les 2 flux sous Windows
-INDEX_LEFT = 1
-INDEX_RIGHT = 2
-
-cap_left = cv2.VideoCapture(INDEX_LEFT, cv2.CAP_DSHOW)
-cap_right = cv2.VideoCapture(INDEX_RIGHT, cv2.CAP_DSHOW)
-
-# 2. Définition du codec MJPEG (évite les conflits de bande passante USB)
-fourcc = cv2.VideoWriter_fourcc(*'MJPG')
-cap_left.set(cv2.CAP_PROP_FOURCC, fourcc)
-cap_right.set(cv2.CAP_PROP_FOURCC, fourcc)
-
-# Dimensions souhaitées
-WIDTH = 1920
-HEIGHT = 1080
-cap_left.set(cv2.CAP_PROP_FRAME_WIDTH, WIDTH)
-cap_left.set(cv2.CAP_PROP_FRAME_HEIGHT, HEIGHT)
-cap_right.set(cv2.CAP_PROP_FRAME_WIDTH, WIDTH)
-cap_right.set(cv2.CAP_PROP_FRAME_HEIGHT, HEIGHT)
+caps = open_pair()  # autofocus coupé, mêmes réglages que capture.py
 
 while True:
-    ret1, frame_left = cap_left.read()
-    ret2, frame_right = cap_right.read()
+    frame_left, frame_right = read_pair(caps)
+    ret1 = ret2 = frame_left is not None
 
     if not ret1 or not ret2:
         print(f"Erreur de lecture caméra -> Gauche: {ret1}, Droite: {ret2}")
@@ -73,6 +57,6 @@ while True:
     if cv2.waitKey(1) & 0xFF == ord('q'):
         break
 
-cap_left.release()
-cap_right.release()
+for cap in caps:
+    cap.release()
 cv2.destroyAllWindows()
