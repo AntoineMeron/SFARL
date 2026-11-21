@@ -122,9 +122,14 @@ def calibrate_camera(folder):
     candidates = []
     for name, flags in DISTORTION_MODELS:
         rms, K, dist, _ = run_calibration(imgpoints, image_size, flags, fix_aspect)
+        note = ""
+        if abs(K[0, 0] / K[1, 1] - 1) > MAX_ASPECT_DEVIATION:   # vérifié pour CHAQUE modèle
+            note = f" (fx/fy {K[0, 0] / K[1, 1]:.3f} absurde -> fx = fy impose)"
+            rms, K, dist, _ = run_calibration(imgpoints, image_size, flags, True)
         bad = invalid_fraction(K, dist, image_size)
         candidates.append((name, rms, bad, K, dist))
-        print(f"  modele {name:12s} : RMS {rms:.3f} px, image hors modele {100 * bad:5.1f} %")
+        print(f"  modele {name:12s} : RMS {rms:.3f} px, image hors modele {100 * bad:5.1f} %{note}")
+    w, h = image_size
 
     valid = [c for c in candidates if c[2] <= MAX_INVALID_FRACTION]
     if valid:
@@ -135,6 +140,10 @@ def calibrate_camera(folder):
         name, rms, bad, K, dist = min(candidates, key=lambda c: c[2])
     print(f"  -> modele retenu : {name}")
 
+    cx, cy = K[0, 2], K[1, 2]
+    if abs(cx - w / 2) > 0.1 * w or abs(cy - h / 2) > 0.1 * h:
+        print(f"  ATTENTION : centre optique ({cx:.0f}, {cy:.0f}) loin du centre de l'image"
+              f" ({w / 2:.0f}, {h / 2:.0f}) -> varier davantage les inclinaisons du damier")
     print("\nErreur RMS :", rms, "(viser < 0.5 px)")
     print("\nMatrice intrinseque K :\n", K)
     print("\nDistorsion :\n", dist)
@@ -193,6 +202,8 @@ for p, c in zip(pairs, choice):
         print(f"  paire {p[0]} : coins de droite remis dans le bon ordre")
 
 # Calibration stéréo, en écartant les paires aberrantes
+n_pairs_total = len(pairs)
+rejected_names = []
 while True:
     res = cv2.stereoCalibrateExtended(
         [objp] * len(pairs), [p[1] for p in pairs], [p[2] for p in pairs],
@@ -204,8 +215,15 @@ while True:
     if err[worst] <= MAX_PAIR_ERROR_PX or len(pairs) <= MIN_VIEWS:
         break
     print(f"  paire ecartee : {pairs[worst][0]} (erreur {err[worst]:.2f} px)")
+    rejected_names.append(pairs[worst][0])
     del pairs[worst]
 print("Paires utilisees :", len(pairs))
+if len(rejected_names) > 0.2 * n_pairs_total:
+    print(f"\nATTENTION : {len(rejected_names)} paires ecartees sur {n_pairs_total}"
+          f" (a partir de {min(rejected_names)}). Une camera a tres probablement BOUGE"
+          " pendant la capture (choc, rotation, ou mise au point changee avec f/g)."
+          " La calibration ne correspond peut-etre plus a la position ACTUELLE des"
+          " cameras : refaire la capture sans toucher aux cameras.")
 
 R1, R2, P1, P2, Q, roi1, roi2 = cv2.stereoRectify(
     K_left, dist_left, K_right, dist_right, size_left, R, T,
