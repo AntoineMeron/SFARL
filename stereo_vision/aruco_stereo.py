@@ -172,7 +172,7 @@ def triangulate_chessboard(P1, P2, corners_left, corners_right,
 
 
 def triangulate_markers(P1, P2, markers_left, markers_right,
-                        max_epipolar_error_px=3.0):
+                        max_epipolar_error_px=3.0, rejected=None):
     """
     Triangule tous les marqueurs vus par les deux caméras.
 
@@ -188,10 +188,14 @@ def triangulate_markers(P1, P2, markers_left, markers_right,
 
         epi = float(np.max(np.abs(cl[:, 1] - cr[:, 1])))
         if epi > max_epipolar_error_px:
+            if rejected is not None:
+                rejected[marker_id] = f"ecart vertical G/D {epi:.1f} px"
             continue
 
         # Disparité positive obligatoire (point devant les caméras)
         if np.any(cl[:, 0] - cr[:, 0] <= 0):
+            if rejected is not None:
+                rejected[marker_id] = "disparite negative (cameras G/D inversees ?)"
             continue
 
         X = triangulate(P1, P2, cl, cr)

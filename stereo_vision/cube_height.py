@@ -170,8 +170,16 @@ class NeedleTracker:
             mr_r = {i: self._rect(1, c) for i, c in mr.items() if i not in out_of_model}
         else:
             ml_r, mr_r = ml, mr
-        sm = triangulate_markers(self.P1, self.P2, ml_r, mr_r, MAX_EPIPOLAR_ERROR_PX)
-        out = dict(left=left, right=right, ml=ml, mr=mr, sm=sm, board=None,
+        rejected = {}
+        if RECTIFY_MODE == "points":
+            for i in out_of_model:
+                rejected[i] = "bord d'image (hors modele de distorsion)"
+        for i in set(ml) - set(mr):
+            rejected.setdefault(i, "vu seulement a GAUCHE")
+        for i in set(mr) - set(ml):
+            rejected.setdefault(i, "vu seulement a DROITE")
+        sm = triangulate_markers(self.P1, self.P2, ml_r, mr_r, MAX_EPIPOLAR_ERROR_PX, rejected)
+        out = dict(rejected=rejected, left=left, right=right, ml=ml, mr=mr, sm=sm, board=None,
                    board_plane=None, square_mm=None, plane_rms=None, pose=None,
                    state=None, inserted=None, vertical=None, first_id=None)
 
@@ -290,6 +298,8 @@ def draw(out, tr):
         else:
             L.append((f"ENFONCEE : {out['inserted']:5.1f} mm le long de l'aiguille | "
                       f"pointe a {out['vertical']:5.1f} mm sous la peau", (0, 255, 255)))
+    for i, why in sorted(out["rejected"].items()):
+        L.append((f"Marqueur {i} rejete : {why}", (0, 0, 255)))
     sides = " ".join(f"{i}:{m.measured_side_mm:.1f}" for i, m in out["sm"].items())
     L.append((f"Cotes marqueurs mesures (mm, attendu {CUBE_MARKER:g}) {sides}", (255, 255, 255)))
 
@@ -313,6 +323,9 @@ def main():
 
     if args.images:
         out = tr.process(cv2.imread(args.images[0]), cv2.imread(args.images[1]))
+        print("detectes gauche :", sorted(out["ml"]), " droite :", sorted(out["mr"]))
+        for mid, why in sorted(out["rejected"].items()):
+            print(f"marqueur {mid} REJETE : {why}")
         for mid, m in out["sm"].items():
             print(f"marqueur {mid}: cote {m.measured_side_mm:.2f} mm, "
                   f"err. epipolaire {m.epipolar_error_px:.2f} px, centre {np.round(m.center, 1)}")
@@ -330,6 +343,7 @@ def main():
     os.makedirs("captures", exist_ok=True)
     with open(args.log, "w", newline="") as log:
         writer = csv.writer(log)
+        last_print = 0.0
         writer.writerow(["t", "height_mm", "tilt_deg", "center_to_skin_mm",
                          "inserted_mm", "vertical_mm", "faces"])
         while True:
@@ -346,6 +360,9 @@ def main():
                              "" if out["vertical"] is None else f"{out['vertical']:.2f}",
                              "" if out["pose"] is None else "-".join(map(str, out["pose"].used_ids))])
 
+            if out["rejected"] and time.time() - last_print > 1.0:
+                print("rejets :", out["rejected"])
+                last_print = time.time()
             cv2.imshow("aiguille", draw(out, tr))
             key = cv2.waitKey(1) & 0xFF
             if key == ord("q"):
