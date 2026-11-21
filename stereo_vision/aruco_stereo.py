@@ -189,7 +189,8 @@ def triangulate_markers(P1, P2, markers_left, markers_right,
         epi = float(np.max(np.abs(cl[:, 1] - cr[:, 1])))
         if epi > max_epipolar_error_px:
             if rejected is not None:
-                rejected[marker_id] = f"ecart vertical G/D {epi:.1f} px"
+                rejected[marker_id] = f"ecart vertical G/D {epi:.1f} px" + (
+                    " -> la calibration ne correspond plus aux cameras" if epi > 15 else "")
             continue
 
         # Disparité positive obligatoire (point devant les caméras)

@@ -118,18 +118,33 @@ class NeedleTracker:
         self.models = {first: cube_model(first, CUBE_EDGE, CUBE_MARKER) for first in (0, 5)}
 
         self.plane, self.plane_locked, self.plane_info = None, False, ""
-        if os.path.exists(PLANE_FILE):
-            d = np.load(PLANE_FILE)
+        d = self._load(PLANE_FILE)
+        if d is not None:
             self.plane = Plane(point=d["point"], normal=d["normal"])
             self.plane_locked, self.plane_info = True, f"charge depuis {PLANE_FILE}"
 
         self.center_to_tip = CENTER_TO_TIP_MM
-        if self.center_to_tip is None and os.path.exists(TIP_FILE):
-            self.center_to_tip = float(np.load(TIP_FILE)["center_to_tip"])
+        d = self._load(TIP_FILE)
+        if self.center_to_tip is None and d is not None:
+            self.center_to_tip = float(d["center_to_tip"])
             print(f"distance centre -> pointe chargee : {self.center_to_tip:.1f} mm")
 
         self.f_skin = MedianFilter(MEDIAN_WINDOW)
         self.f_height = MedianFilter(MEDIAN_WINDOW)
+
+    # --- fichiers liés à UNE calibration ----------------------------------------
+    def _load(self, path):
+        """Charge un fichier enregistré, sauf s'il vient d'une autre calibration."""
+        if not os.path.exists(path):
+            return None
+        d = np.load(path)
+        if "P1" not in d.files or not (np.allclose(d["P1"], self.P1) and np.allclose(d["P2"], self.P2)):
+            print(f"{path} ignore : il a ete fait avec une autre calibration -> le refaire")
+            return None
+        return d
+
+    def _save(self, path, **values):
+        np.savez(path, P1=self.P1, P2=self.P2, **values)
 
     # --- rectification ------------------------------------------------------
     def _valid(self, side, pts):
@@ -235,11 +250,14 @@ class NeedleTracker:
     def toggle_plane(self, out):
         if self.plane_locked:
             self.plane_locked, self.plane_info = False, "recherche"
+            self.plane = None              # on oublie VRAIMENT l'ancien plan
             if os.path.exists(PLANE_FILE):
                 os.remove(PLANE_FILE)
             print("plan oublie : reposer le damier sur le fantome")
+        elif out is not None and out.get("board_plane") is None:
+            print("damier non vu (ou rejete) sur cette image : plan NON enregistre")
         elif self.plane is not None:
-            np.savez(PLANE_FILE, point=self.plane.point, normal=self.plane.normal)
+            self._save(PLANE_FILE, point=self.plane.point, normal=self.plane.normal)
             self.plane_locked = True
             self.plane_info = "enregistre"
             print(f"plan enregistre dans {PLANE_FILE} : on peut retirer le damier")
@@ -249,7 +267,7 @@ class NeedleTracker:
             print("tare impossible : cube ou plan non disponible")
             return
         self.center_to_tip = out["state"].center_to_skin_mm
-        np.savez(TIP_FILE, center_to_tip=self.center_to_tip)
+        self._save(TIP_FILE, center_to_tip=self.center_to_tip)
         print(f"[tare] distance centre du cube -> pointe = {self.center_to_tip:.1f} mm "
               f"(aiguille sous le cube ~ {self.center_to_tip - CUBE_EDGE / 2:.1f} mm)")
 

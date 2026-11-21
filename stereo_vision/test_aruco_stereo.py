@@ -266,8 +266,8 @@ def test_plane_from_chessboard(mode):
 @pytest.mark.parametrize("mode", ["points", "remap"])
 def test_needle_depth_end_to_end(mode):
     tr = make_tracker(mode)
-    run(tr, scene_chessboard())
-    tr.toggle_plane(None)                         # 'p' : plan enregistré, damier retiré
+    out = run(tr, scene_chessboard())
+    tr.toggle_plane(out)                          # 'p' : plan enregistré, damier retiré
 
     quads, truth = scene_needle(inserted=0.0)     # pointe sur la peau
     out = run(tr, quads, n=ch.MEDIAN_WINDOW)
@@ -287,6 +287,26 @@ def test_needle_depth_end_to_end(mode):
         assert np.linalg.norm(out["state"].entry_point - truth["entry"]) < 1.5
 
 
+def test_plane_forget_and_calibration_binding():
+    tr = make_tracker("points")
+    out = run(tr, scene_chessboard())
+    tr.toggle_plane(out)                          # enregistré
+    assert tr.plane_locked and os.path.exists(ch.PLANE_FILE)
+    tr.toggle_plane(out)                          # oublié
+    assert tr.plane is None and not os.path.exists(ch.PLANE_FILE)
+    quads, _ = scene_needle(10.0)                 # damier retiré
+    out = run(tr, quads)
+    tr.toggle_plane(out)                          # 'p' sans damier : rien d'enregistré
+    assert not tr.plane_locked and not os.path.exists(ch.PLANE_FILE)
+
+    out = run(tr, scene_chessboard())
+    tr.toggle_plane(out)
+    other = dict(PARAMS)
+    other["P2"] = PARAMS["P2"] * 1.01             # « autre calibration »
+    tr2 = ch.NeedleTracker(_NpzLike(other))
+    assert tr2.plane is None                      # plan d'une autre calibration ignoré
+
+
 def teardown_module(module):
     for f in ("_test_plane.npz", "_test_tip.npz"):
         p = os.path.join(HERE, f)
@@ -301,7 +321,7 @@ if __name__ == "__main__":
         out = run(tr, scene_chessboard())
         print(f"[{mode}] case damier {out['square_mm']:.3f} mm, planeite {out['plane_rms']:.3f} mm")
         cv2.imwrite(f"synthetic_{mode}_board.png", ch.draw(out, tr))
-        tr.toggle_plane(None)
+        tr.toggle_plane(out)
         quads, truth = scene_needle(0.0)
         out = run(tr, quads, n=5)
         tr.tare(out)
