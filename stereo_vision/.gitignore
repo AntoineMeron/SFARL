@@ -1,0 +1,11 @@
+__pycache__/
+.pytest_cache/
+stereo_params.npz
+phantom_plane.npz
+needle_tip.npz
+_test_*.npz
+needle_log.csv
+cube_height_log.csv
+captures/
+markers/
+synthetic_*.png
