@@ -183,6 +183,10 @@ class NeedleTracker:
                 out["board_plane"], self.plane_info = plane, "plaque ArUco"
             else:
                 cl, cr = detect_chessboard(left, CHESSBOARD), detect_chessboard(right, CHESSBOARD)
+                if cl is None or cr is None:
+                    self.plane_info = "damier non detecte " + (
+                        "dans les deux images" if cl is None and cr is None else
+                        "a GAUCHE" if cl is None else "a DROITE")
                 if cl is not None and cr is not None:
                     out["board"] = cl
                     if RECTIFY_MODE == "points":
@@ -193,6 +197,9 @@ class NeedleTracker:
                             cl, cr = self._rect(0, cl), self._rect(1, cr)
                 if cl is not None and cr is not None:
                     X, epi = triangulate_chessboard(self.P1, self.P2, cl, cr, MAX_EPIPOLAR_ERROR_PX)
+                    if X is None:
+                        self.plane_info = (f"damier REJETE : ecart vertical G/D {epi:.1f} px"
+                                           f" (max {MAX_EPIPOLAR_ERROR_PX:g})")
                     if X is not None:
                         plane = fit_plane(X)
                         out["plane_rms"] = float(np.sqrt(np.mean(
@@ -233,7 +240,7 @@ class NeedleTracker:
                 os.remove(PLANE_FILE)
             print("plan oublie : reposer le damier sur le fantome")
         elif out is not None and out.get("board_plane") is None:
-            print("damier non vu (ou rejete) sur cette image : plan NON enregistre")
+            print(f"plan NON enregistre : {self.plane_info}")
         elif self.plane is not None:
             self._save(PLANE_FILE, point=self.plane.point, normal=self.plane.normal)
             self.plane_locked = True
@@ -273,7 +280,8 @@ def draw(out, tr):
 
     L = []
     if tr.plane is None:
-        L.append(("Plan peau : poser le damier a plat sur le fantome", (0, 0, 255)))
+        L.append(("Plan peau : poser le damier a plat sur le fantome"
+                  + (f" | {tr.plane_info}" if tr.plane_info else ""), (0, 0, 255)))
     else:
         txt = f"Plan peau : {tr.plane_info}" + (" (FIGE)" if tr.plane_locked else "  -> 'p' pour l'enregistrer")
         if out["square_mm"] is not None:
