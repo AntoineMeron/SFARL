@@ -82,7 +82,7 @@ TIP_FILE = "needle_tip.npz"
 # "remap"  : rectification des images complètes (champ réduit à ~50 % avec alpha=0)
 RECTIFY_MODE = "points"
 
-MAX_EPIPOLAR_ERROR_PX = 3.0
+MAX_EPIPOLAR_ERROR_PX = 5.0      # la calibration actuelle donne ~1,5 px (max ~3 px)
 MEDIAN_WINDOW = 5
 
 # ---------------------------------------------------------------------------
