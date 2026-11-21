@@ -25,6 +25,30 @@ criteria = (
 )
 
 
+# Modèles de distorsion essayés (du plus libre au plus contraint)
+DISTORTION_MODELS = [
+    ("k1 k2 k3", 0),
+    ("k1 k2", cv2.CALIB_FIX_K3),
+    ("k1", cv2.CALIB_FIX_K2 + cv2.CALIB_FIX_K3),
+]
+MAX_INVALID_FRACTION = 0.005   # part de l'image où le modèle peut être faux
+
+
+def invalid_fraction(K, dist, image_size, step=10, tol_px=0.5):
+    """
+    Part de l'image où le modèle de distorsion n'est pas inversible :
+    undistort puis re-projection ne redonne pas le pixel de départ.
+    """
+    w, h = image_size
+    y, x = np.mgrid[0:h:step, 0:w:step]
+    pts = np.stack([x, y], -1).reshape(-1, 1, 2).astype(np.float64)
+    und = cv2.undistortPoints(pts, K, dist).reshape(-1, 2)
+    back, _ = cv2.projectPoints(np.c_[und, np.ones(len(und))],
+                                np.zeros(3), np.zeros(3), K, dist)
+    err = np.linalg.norm(back.reshape(-1, 2) - pts.reshape(-1, 2), axis=1)
+    return float(np.mean(err > tol_px))
+
+
 def calibrate_camera(folder):
 
     objpoints = []
@@ -77,14 +101,32 @@ def calibrate_camera(folder):
     if len(objpoints) < 10:
         raise RuntimeError("Pas assez d'images valides")
 
-    # Calibration
-    rms, K, dist, rvecs, tvecs = cv2.calibrateCamera(
-        objpoints,
-        imgpoints,
-        image_size,
-        None,
-        None
-    )
+    # Calibration : on essaie plusieurs modèles de distorsion et on garde
+    # le plus précis parmi ceux qui restent valides sur TOUTE l'image.
+    # (Un k3 trop libre peut faire « replier » le modèle dans les coins :
+    # les points y sont alors faux, même si l'erreur RMS est bonne.)
+    candidates = []
+    for name, flags in DISTORTION_MODELS:
+        rms, K, dist, rvecs, tvecs = cv2.calibrateCamera(
+            objpoints,
+            imgpoints,
+            image_size,
+            None,
+            None,
+            flags=flags
+        )
+        bad = invalid_fraction(K, dist, image_size)
+        candidates.append((name, rms, bad, K, dist))
+        print(f"  modele {name:12s} : RMS {rms:.3f} px, image hors modele {100 * bad:5.1f} %")
+
+    valid = [c for c in candidates if c[2] <= MAX_INVALID_FRACTION]
+    if valid:
+        name, rms, bad, K, dist = min(valid, key=lambda c: c[1])
+    else:
+        print("  ATTENTION : aucun modele valide partout -> ajouter des vues"
+              " du damier pres des bords et des coins")
+        name, rms, bad, K, dist = min(candidates, key=lambda c: c[2])
+    print(f"  -> modele retenu : {name}")
 
     print("\nErreur RMS :", rms)
     print("\nMatrice intrinseque K :\n", K)

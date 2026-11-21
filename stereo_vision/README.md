@@ -45,8 +45,9 @@ mais avec `alpha=0` il ne reste que ~50 % du champ.
 
 Le modèle de distorsion de la caméra **gauche** (k3 = −5,4) n'est plus inversible
 à plus de ~775 px du centre (≈ 26 % de l'image, les coins). Les marqueurs qui y
-tombent sont ignorés. Pour corriger : recalibrer avec des vues du damier près des
-bords et des coins, et/ou `cv2.CALIB_FIX_K3` dans `calibrateCamera`.
+tombent sont ignorés. `calibrate.py` essaie désormais, pour CHAQUE caméra, les
+modèles « k1 k2 k3 », « k1 k2 » et « k1 », et garde le plus précis parmi ceux qui
+restent valides sur toute l'image (le bon choix peut différer entre les caméras).
 
 ### Tests
 
