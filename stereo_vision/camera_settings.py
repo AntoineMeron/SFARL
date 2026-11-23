@@ -42,13 +42,37 @@ def open_camera(index):
     return cap
 
 
+FOCUS_FILE = os.path.join("calibration_images", "focus.txt")
+
+
 def open_pair():
     caps = [open_camera(INDEX_LEFT), open_camera(INDEX_RIGHT)]
     for name, cap in zip(("gauche", "droite"), caps):
-        print(f"camera {name} : autofocus={cap.get(cv2.CAP_PROP_AUTOFOCUS):g}, "
-              f"focus={cap.get(cv2.CAP_PROP_FOCUS):g}, "
+        print(f"camera {name} : autofocus={cap.get(cv2.CAP_PROP_AUTOFOCUS):g} "
+              f"(2 = manuel sous Windows), focus={cap.get(cv2.CAP_PROP_FOCUS):g}, "
               f"{cap.get(cv2.CAP_PROP_FRAME_WIDTH):g}x{cap.get(cv2.CAP_PROP_FRAME_HEIGHT):g}")
+    check_calibration_focus(caps)
     return caps
+
+
+def save_calibration_focus(caps):
+    """Mémorise la mise au point utilisée pendant la capture des images de calibration."""
+    os.makedirs(os.path.dirname(FOCUS_FILE), exist_ok=True)
+    with open(FOCUS_FILE, "w") as f:
+        f.write(" ".join(f"{cap.get(cv2.CAP_PROP_FOCUS):g}" for cap in caps))
+
+
+def check_calibration_focus(caps):
+    """Avertit si la mise au point actuelle n'est plus celle de la calibration."""
+    if not os.path.exists(FOCUS_FILE):
+        return
+    with open(FOCUS_FILE) as f:
+        ref = [float(v) for v in f.read().split()]
+    now = [cap.get(cv2.CAP_PROP_FOCUS) for cap in caps]
+    if any(abs(a - b) > 0.5 for a, b in zip(ref, now)):
+        print(f"ATTENTION : mise au point actuelle {now} differente de celle des images de "
+              f"calibration {ref}. Mettez FOCUS = {ref[0]:g} dans camera_settings.py "
+              "(ou refaites la calibration).")
 
 
 def read_pair(caps):
@@ -63,4 +87,4 @@ def change_focus(caps, delta):
         cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)
         cap.set(cv2.CAP_PROP_FOCUS, cap.get(cv2.CAP_PROP_FOCUS) + delta)
     print("focus :", [cap.get(cv2.CAP_PROP_FOCUS) for cap in caps],
-          "-> a recopier dans FOCUS (camera_settings.py)")
+          "-> quand la nettete est maximale, recopier cette valeur dans FOCUS (camera_settings.py)")

@@ -4,6 +4,12 @@ Capture des paires d'images de calibration.
 Touches : s = sauvegarder la paire (seulement si le damier est vu dans les DEUX images)
           f / g = diminuer / augmenter la mise au point     q = quitter
 
+Mise au point (f / g) : à régler UNE FOIS, AVANT la première photo. Damier au
+centre, appuyer sur g ou f jusqu'à ce que « nettete » soit maximale, recopier la
+valeur « focus » dans FOCUS (camera_settings.py), relancer. Dès qu'une paire est
+enregistrée, f / g sont bloquées : toutes les photos doivent avoir la même mise
+au point, sinon calibrate.py les écarte.
+
 À l'écran : cadre VERT = damier vu dans les deux images (on peut appuyer sur s),
 ROUGE = pas vu. Les contours gris montrent les positions déjà capturées :
 il faut couvrir toute la zone commune aux deux caméras, bords compris.
@@ -18,7 +24,8 @@ import os
 import cv2
 import numpy as np
 
-from camera_settings import CHECKERBOARD, change_focus, open_pair, read_pair
+from camera_settings import (CHECKERBOARD, FOCUS, change_focus, open_pair, read_pair,
+                             save_calibration_focus)
 
 os.makedirs("calibration_images/left", exist_ok=True)
 os.makedirs("calibration_images/right", exist_ok=True)
@@ -65,9 +72,15 @@ while True:
         if board is not None:
             cv2.polylines(p, [(outline(board) * scale).astype(np.int32)], True,
                           (0, 255, 0) if both else (0, 0, 255), 2)
-        cv2.putText(p, f"nettete {sharpness(frame):.0f}", (10, 25),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+        cv2.putText(p, f"nettete {sharpness(frame):.0f}   focus {caps[side].get(cv2.CAP_PROP_FOCUS):g}",
+                    (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
         previews.append(p)
+    if index == 0 and FOCUS is None:
+        cv2.putText(previews[1], "1) regler la nettete avec f/g  2) recopier focus dans FOCUS",
+                    (10, 55), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 165, 255), 2)
+    elif index > 0:
+        cv2.putText(previews[1], "mise au point VERROUILLEE", (10, 55),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 200, 200), 2)
     cv2.putText(previews[0], f"paires : {index}  " + ("damier OK -> s" if both else "damier non vu"),
                 (10, 55), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0) if both else (0, 0, 255), 2)
     cv2.imshow("Stereo capture", cv2.hconcat(previews))
@@ -75,6 +88,8 @@ while True:
     key = cv2.waitKey(1) & 0xFF
     if key == ord("s"):
         if both:
+            if index == 0:
+                save_calibration_focus(caps)       # mise au point utilisée pour la calibration
             cv2.imwrite(f"calibration_images/left/{index:02d}.png", frame_left)
             cv2.imwrite(f"calibration_images/right/{index:02d}.png", frame_right)
             for side in (0, 1):
@@ -83,10 +98,12 @@ while True:
             index += 1
         else:
             print("Paire REFUSEE : damier non vu entierement dans les deux images")
-    elif key == ord("f"):
-        change_focus(caps, -5)
-    elif key == ord("g"):
-        change_focus(caps, +5)
+    elif key in (ord("f"), ord("g")):
+        if index > 0:
+            print(f"Mise au point VERROUILLEE : {index} paires deja enregistrees avec la mise au point"
+                  " actuelle. Pour la changer : videz calibration_images/left et right, puis relancez.")
+        else:
+            change_focus(caps, -5 if key == ord("f") else +5)
     elif key == ord("q"):
         break
 

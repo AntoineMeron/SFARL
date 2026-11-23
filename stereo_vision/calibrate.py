@@ -34,8 +34,12 @@ DISTORTION_MODELS = [
     ("k1", cv2.CALIB_FIX_K2 + cv2.CALIB_FIX_K3),
 ]
 MAX_INVALID_FRACTION = 0.005   # part de l'image où le modèle peut être faux
-MAX_VIEW_ERROR_PX = 1.0        # erreur max d'une image (calibration individuelle)
-MAX_PAIR_ERROR_PX = 1.5        # erreur max d'une paire (calibration stéréo)
+# Une image (ou une paire) n'est écartée que si elle est NETTEMENT pire que les
+# autres : erreur > max(seuil, OUTLIER_FACTOR x médiane). Un bruit uniforme sur
+# toutes les images n'est pas un défaut d'image : on les garde toutes.
+MAX_VIEW_ERROR_PX = 1.0        # seuil minimal, calibration individuelle
+MAX_PAIR_ERROR_PX = 1.5        # seuil minimal, calibration stéréo
+OUTLIER_FACTOR = 2.0
 MIN_VIEWS = 10
 
 objp = np.zeros((CHECKERBOARD[0] * CHECKERBOARD[1], 3), np.float32)
@@ -92,17 +96,23 @@ def calibrate_camera(folder):
     print("Nombre d'images valides :", len(files))
     if len(files) < MIN_VIEWS:
         raise RuntimeError("Pas assez d'images valides")
+    n_detected = len(files)
 
     # 1) Écarter les images aberrantes (modèle robuste k1 k2)
     while True:
         rms, K, dist, per_view = run_calibration(imgpoints, image_size, cv2.CALIB_FIX_K3)
         worst = int(np.argmax(per_view))
-        if per_view[worst] <= MAX_VIEW_ERROR_PX or len(files) <= MIN_VIEWS:
+        limit = max(MAX_VIEW_ERROR_PX, OUTLIER_FACTOR * float(np.median(per_view)))
+        if per_view[worst] <= limit or len(files) <= MIN_VIEWS:
             break
         print(f"  image ecartee : {os.path.basename(files[worst])} "
               f"(erreur {per_view[worst]:.2f} px)")
         del files[worst], imgpoints[worst]
 
+    if len(files) < 0.7 * n_detected:
+        print(f"  ATTENTION : {n_detected - len(files)} images ecartees sur {n_detected}. Causes"
+              " habituelles : mise au point changee pendant la capture (touches f/g), damier qui"
+              " bouge au moment de 's', flou, damier pas plan. Refaire la capture.")
     print("  erreur par image (px) :",
           " ".join(f"{os.path.basename(f)[:-4]}:{e:.2f}" for f, e in zip(files, per_view)))
     if np.median(per_view) > MAX_VIEW_ERROR_PX:
@@ -211,7 +221,8 @@ while True:
     retval, K_left, dist_left, K_right, dist_right, R, T, E, F = res[:9]
     err = np.asarray(res[-1]).reshape(len(pairs), -1).max(axis=1)   # erreur par paire
     worst = int(np.argmax(err))
-    if err[worst] <= MAX_PAIR_ERROR_PX or len(pairs) <= MIN_VIEWS:
+    if err[worst] <= max(MAX_PAIR_ERROR_PX, OUTLIER_FACTOR * float(np.median(err))) \
+            or len(pairs) <= MIN_VIEWS:
         break
     print(f"  paire ecartee : {pairs[worst][0]} (erreur {err[worst]:.2f} px)")
     rejected_names.append(pairs[worst][0])
