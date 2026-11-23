@@ -1,5 +1,5 @@
 """
-Réglages caméra COMMUNS à tous les scripts (capture, calibration, mesure).
+Réglages COMMUNS à tous les scripts (capture, calibration, contrôle, mesure).
 
 La calibration n'est valable que si les caméras sont exactement dans le même
 état pendant la capture des images de calibration et pendant les mesures :
@@ -10,6 +10,12 @@ d'une image à l'autre et rend la calibration fausse.
 import os
 
 import cv2
+
+# Damier de calibration (aussi utilisé comme plan de référence) : nombre de
+# coins INTÉRIEURS (cases - 1 dans chaque sens) et côté d'une case MESURÉ au
+# pied à coulisse après impression.
+CHECKERBOARD = (7, 6)
+SQUARE_SIZE = 20.0             # mm
 
 INDEX_LEFT, INDEX_RIGHT = 1, 2
 WIDTH, HEIGHT = 1920, 1080

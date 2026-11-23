@@ -20,8 +20,7 @@ import os
 import cv2
 import numpy as np
 
-CHECKERBOARD = (7, 6)  # faire -1 sur les lignes et les colonnes du damier
-SQUARE_SIZE = 20
+from camera_settings import CHECKERBOARD, SQUARE_SIZE   # dimensions du damier
 
 # Contraintes de base (webcams) : pas de distorsion tangentielle.
 # fx = fy est imposé seulement si l'estimation libre est absurde (écart > 3 %).

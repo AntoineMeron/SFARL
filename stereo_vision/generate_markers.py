@@ -14,7 +14,6 @@ import argparse
 import os
 
 import cv2
-import numpy as np
 
 DPI = 300
 
@@ -43,7 +42,6 @@ def main():
         img = cv2.copyMakeBorder(img, 2, 2, 2, 2, cv2.BORDER_CONSTANT, value=180)
         name = os.path.join(a.out, f"{a.dict}_id{marker_id}_{a.size:g}mm.png")
         # écrit la résolution dans le PNG pour une impression à l'échelle
-        ok, buf = cv2.imencode(".png", img)
         cv2.imwrite(name, img)
         try:
             from PIL import Image

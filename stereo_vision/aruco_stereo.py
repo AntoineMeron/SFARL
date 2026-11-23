@@ -99,17 +99,6 @@ class StereoMarker:
     def center(self):
         return self.corners_3d.mean(axis=0)
 
-    @property
-    def normal_into_marker(self):
-        """
-        Normale unitaire du marqueur, orientée vers l'ARRIÈRE du marqueur
-        (vers l'intérieur du cube si le marqueur est collé sur une face).
-        """
-        c = self.corners_3d
-        n = np.cross(c[1] - c[0], c[3] - c[0]) + np.cross(c[2] - c[1], c[0] - c[1]) \
-            + np.cross(c[3] - c[2], c[1] - c[2]) + np.cross(c[0] - c[3], c[2] - c[3])
-        return n / np.linalg.norm(n)
-
 
 def triangulate(P1, P2, pts_left, pts_right):
     """pts_* : (N, 2). Retourne (N, 3)."""
@@ -138,16 +127,36 @@ def distortion_is_invertible(points, K, dist, tol_px=0.5):
     return np.linalg.norm(back.reshape(-1, 2) - pts.reshape(-1, 2), axis=1) < tol_px
 
 
-def detect_chessboard(image, pattern):
-    """Coins intérieurs du damier (N, 2) en sub-pixel, ou None."""
+def detect_chessboard(image, pattern, fast=True):
+    """
+    Coins intérieurs du damier (N, 2) en sub-pixel (pleine résolution), ou None.
+
+    fast=True : recherche sur l'image réduite de moitié avec CALIB_CB_FAST_CHECK
+    (quelques ms quand le damier est absent, au lieu de parfois 1 s), puis
+    affinage sub-pixel sur l'image pleine résolution : même précision.
+    """
     gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     flags = cv2.CALIB_CB_ADAPTIVE_THRESH + cv2.CALIB_CB_NORMALIZE_IMAGE
-    ok, corners = cv2.findChessboardCorners(gray, pattern, flags)
-    if not ok:
-        return None
+    if fast:
+        small = cv2.resize(gray, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+        ok, corners = cv2.findChessboardCorners(small, pattern, flags + cv2.CALIB_CB_FAST_CHECK)
+        if not ok:
+            return None
+        corners = corners * 2.0 + 0.5        # pixel de l'image réduite -> pleine résolution
+    else:
+        ok, corners = cv2.findChessboardCorners(gray, pattern, flags)
+        if not ok:
+            return None
     criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001)
-    corners = cv2.cornerSubPix(gray, corners, (11, 11), (-1, -1), criteria)
+    corners = cv2.cornerSubPix(gray, corners.astype(np.float32), (11, 11), (-1, -1), criteria)
     return corners.reshape(-1, 2).astype(np.float64)
+
+
+def chessboard_square_mm(X, pattern):
+    """Côté moyen des cases (mm) à partir des coins triangulés (contrôle d'échelle)."""
+    grid = np.asarray(X).reshape(pattern[1], pattern[0], 3)
+    return float(np.mean(np.r_[np.linalg.norm(np.diff(grid, axis=1), axis=2).ravel(),
+                               np.linalg.norm(np.diff(grid, axis=0), axis=2).ravel()]))
 
 
 def triangulate_chessboard(P1, P2, corners_left, corners_right,
@@ -214,7 +223,7 @@ def triangulate_markers(P1, P2, markers_left, markers_right,
 
 
 # ---------------------------------------------------------------------------
-# Géométrie : plan du fantôme et centre du cube
+# Géométrie : plan de référence (damier / peau)
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -260,29 +269,6 @@ def plane_from_markers(stereo_markers, reference_ids, marker_thickness_mm=0.0):
     plane = fit_plane(np.vstack(pts))
     plane.point = plane.point - marker_thickness_mm * plane.normal
     return plane
-
-
-def cube_center_from_markers(stereo_markers, cube_ids, cube_side_mm):
-    """
-    Estime le centre du cube à partir des faces visibles.
-
-    Pour chaque face : centre = centre du marqueur + (arête / 2) * normale
-    rentrante. Les marqueurs doivent être CENTRÉS sur les faces.
-
-    Retourne (centre (3,), liste des IDs utilisés) ou (None, []).
-    """
-    centers, used = [], []
-    for marker_id in cube_ids:
-        m = stereo_markers.get(marker_id)
-        if m is None:
-            continue
-        centers.append(m.center + 0.5 * cube_side_mm * m.normal_into_marker)
-        used.append(marker_id)
-
-    if not centers:
-        return None, []
-
-    return np.mean(centers, axis=0), used
 
 
 # ---------------------------------------------------------------------------
@@ -360,6 +346,24 @@ def estimate_cube_pose(stereo_markers, model, max_rms_mm=1.0):
                                       axis=1))) for i in ids]
         ids.pop(int(np.argmax(res)))
     return None
+
+
+def cube_vertices(edge_mm):
+    """Les 8 sommets du cube dans son repère (origine au centre)."""
+    h = edge_mm / 2
+    return np.array([[x, y, z] for x in (-h, h) for y in (-h, h) for z in (-h, h)], float)
+
+
+def cube_heights(plane, pose, edge_mm):
+    """
+    Hauteurs (mm) au-dessus du plan de référence :
+      - center : centre du cube ;
+      - bottom : point le plus BAS du cube (0 si le cube est posé sur le plan,
+                 quelle que soit la face posée ; = épaisseur d'une cale) ;
+      - top    : point le plus haut.
+    """
+    d = [plane.signed_distance(v) for v in cube_vertices(edge_mm) @ pose.R.T + pose.t]
+    return {"center": plane.signed_distance(pose.t), "bottom": min(d), "top": max(d)}
 
 
 NEEDLE_AXIS_CUBE = np.array([0.0, 0.0, -1.0])   # l'aiguille sort de la face -Z

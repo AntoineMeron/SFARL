@@ -1,9 +1,13 @@
 __pycache__/
 .pytest_cache/
+calibration_images/
 stereo_params.npz
+reference_plane.npz
 phantom_plane.npz
 needle_tip.npz
 _test_*.npz
+mesures_hauteur.csv
+cube_log.csv
 needle_log.csv
 cube_height_log.csv
 captures/
