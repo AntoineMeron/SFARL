@@ -74,8 +74,8 @@ CUBE_MARKER_LEN = 0.024      # côté imprimé du marqueur sur chaque face
 # Forme des supports de marqueurs sur la sonde et l'aiguille : "dodecaedre" ou "cube"
 TOOL_SHAPE = "dodecaedre"
 # Dodécaèdres (dodecaedre.py) : arête de la pièce MESURÉE et côté imprimé des marqueurs
-DODECA_EDGE = 0.0182         # arête du dodécaèdre (18,2 mm)
-DODECA_MARKER_LEN = 0.0134   # côté des marqueurs (13,4 mm, affiché par dodecaedre.py)
+DODECA_EDGE = 0.0180         # arête du dodécaèdre MESURÉE au pied à coulisse (18,0 mm, 24/11/2026)
+DODECA_MARKER_LEN = 0.0130   # côté du carré noir MESURÉ (13,0 mm ; 13,4 mm théorique dans dodecaedre.py)
 if TOOL_SHAPE == "dodecaedre":
     PROBE_IDS_START = 0      # sonde    : ids 0..10  (5_dodecaedre_sonde.pdf)
     NEEDLE_IDS_START = 32    # aiguille : ids 32..42 (4_dodecaedre_aiguille.pdf)
@@ -1618,7 +1618,16 @@ class Tracker:
             if res:
                 T[name] = to_T(res[0], res[1])
                 self.quality[name] = res[2:5]
+        return self.filter_poses(T, status, t, full, corners, ids, rois)
 
+    def measurement_cov(self, name, T_cam_obj, R_ph_cam):
+        """Covariance (mm², repère plaque) de la position mesurée de l'objet `name`.
+        Surchargée par le suivi stéréo (suivi_stereo.py)."""
+        return measurement_cov(T_cam_obj, self.quality[name], self.K, R_ph_cam)
+
+    def filter_poses(self, T, status, t, full=True, corners=(), ids=None, rois=()):
+        """Plaque figée, filtrage et stabilisation des poses mesurées T (repère caméra).
+        Séparé de la mesure pour que le suivi stéréo réutilise exactement le même filtrage."""
         if USE_PLATE_LOCK:
             if full:
                 self.plate.update(T.get("fantome"))
@@ -1643,7 +1652,7 @@ class Tracker:
                             self.sf[n] = SmoothFilter(T_rel, t)
                             T_f = T_rel
                         else:
-                            cov = measurement_cov(T[n], self.quality[n], self.K, T_ph_inv[:3, :3])
+                            cov = self.measurement_cov(n, T[n], T_ph_inv[:3, :3])
                             T_f = sf.update(T_rel, cov, t)
                         p = apply(T_f, GRID_POINT[n]) * 1000
                     elif FILTER == "oneeuro":
@@ -1746,48 +1755,77 @@ def print_stability(measure):
     print()
 
 
+class MonoSource:
+    """Source d'images : une seule caméra (programme d'origine). Le suivi stéréo fournit une
+    autre source (suivi_stereo.StereoSource) avec les mêmes méthodes."""
+
+    def __init__(self, cam_id, calib_size):
+        self.cap = open_camera(cam_id)
+        ok, frame = self.cap.read()
+        if not ok:
+            raise RuntimeError("Impossible de lire la caméra")
+        self.size = (frame.shape[1], frame.shape[0])
+        if self.size != calib_size:
+            print(f"ATTENTION : image {self.size[0]}x{self.size[1]} mais calibration faite en "
+                  f"{calib_size[0]}x{calib_size[1]}. Refais la calibration avec la même résolution.")
+        self.grabber = FrameGrabber(self.cap) if USE_THREAD else None
+        self.last_n = 0
+
+    def read(self):
+        """(image, instant de capture) ou (None, 0) si la caméra ne répond plus."""
+        if self.grabber:
+            frame, t_cap, self.last_n = self.grabber.read(self.last_n)
+            return frame, t_cap
+        ok, frame = self.cap.read()
+        return (frame, time.perf_counter()) if ok else (None, 0.0)
+
+    def process(self, tracker, frame, t_cap):
+        return tracker.process(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), t_cap)
+
+    def view(self, frame, out):
+        """Image de fond de la fenêtre « suivi »."""
+        return frame.copy()
+
+    def info(self):
+        return ""
+
+    def close(self):
+        if self.grabber:
+            self.grabber.stop()
+        else:
+            self.cap.release()
+
+
 def track(cam_id, calib_path):
-    global p_needle_tip, needle_axis, T_probe, skin_plane
     data = np.load(calib_path)
     K, dist = data["K"], data["dist"]
     calib_size = tuple(int(v) for v in data["size"])
     load_calibrations()
+    source = MonoSource(cam_id, calib_size)
+    run_tracking(Tracker(K, dist, source.size), source, K, dist)
 
-    cap = open_camera(cam_id)
-    ok, frame = cap.read()
-    if not ok:
-        raise RuntimeError("Impossible de lire la caméra")
-    size = (frame.shape[1], frame.shape[0])
-    if size != calib_size:
-        print(f"ATTENTION : image {size[0]}x{size[1]} mais calibration faite en "
-              f"{calib_size[0]}x{calib_size[1]}. Refais la calibration avec la même résolution.")
-    grabber = FrameGrabber(cap) if USE_THREAD else None
 
-    tracker = Tracker(K, dist, size)
+def run_tracking(tracker, source, K, dist):
+    """Boucle de suivi (affichage, calibrations P/A/1-4, enregistrement...) commune au programme
+    mono-caméra et au suivi stéréo. K, dist : caméra dont l'image est affichée (repère des poses)."""
+    global p_needle_tip, needle_axis, T_probe, skin_plane
     grid_state = {n: None for n in Tracker.INSTRUMENTS}
     plot, log = OrientationPlot(), OrientationLog()
     pivot_recording, pivot_poses = False, []
     spin_recording, spin_R = False, []
     palp, palp_pts = None, {"sonde": [], "peau": []}
     diag = CubeDiag()
-    last_n, t_last, fps = 0, time.perf_counter(), 0.0
+    t_last, fps = time.perf_counter(), 0.0
     measure, measure_t0 = None, 0.0
     print("Touches : Q = quitter | P = pivot | A = axe aiguille | 1/2 = repère sonde | 3/4 = surface"
           " | 0 = effacer points | R = CSV orientation | F = réapprendre la plaque | M = stabilité")
 
     while True:
-        if grabber:
-            frame, t_cap, last_n = grabber.read(last_n)
-            if frame is None:
-                print("Plus d'image de la caméra.")
-                break
-        else:
-            ok, frame = cap.read()
-            if not ok:
-                break
-            t_cap = time.perf_counter()
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        out = tracker.process(gray, t_cap)
+        frame, t_cap = source.read()
+        if frame is None:
+            print("Plus d'image de la caméra.")
+            break
+        out = source.process(tracker, frame, t_cap)
         T, T_ph, status = out["T"], out["T_ph"], out["status"]
         if diag.active:
             diag.update(tracker, out["corners"], out["ids"], T)
@@ -1812,11 +1850,11 @@ def track(cam_id, calib_path):
             for n in Tracker.INSTRUMENTS:
                 if n in T:
                     err_px, n_used, _ = tracker.quality[n]
-                    cov = measurement_cov(T[n], tracker.quality[n], K, T_ph_inv[:3, :3]) \
+                    cov = tracker.measurement_cov(n, T[n], T_ph_inv[:3, :3]) \
                         / SMOOTH_MEAS_GAIN ** 2
                     log.write_pose(t_cap, n, T_ph_inv @ T[n], cov, n_used, err_px, plate)
 
-        vis = frame.copy()
+        vis = source.view(frame, out)
         for x0, y0, x1, y1 in out["rois"]:
             cv2.rectangle(vis, (x0, y0), (x1, y1), (0, 220, 220), 1)
         for name, T_rel in out["rel"].items():       # axes dessinés à partir des poses filtrées
@@ -1899,7 +1937,7 @@ def track(cam_id, calib_path):
         fps = 0.9 * fps + 0.1 / max(now - t_last, 1e-6)
         t_last = now
         scan = "scan complet" if out["full"] else "%d zone(s)" % len(out["rois"])
-        lines.append(f"{fps:5.1f} fps | latence {1000 * (now - t_cap):4.0f} ms | {scan}"
+        lines.append(f"{fps:5.1f} fps | latence {1000 * (now - t_cap):4.0f} ms | {scan}" + source.info()
                      + ("  [PIVOT REC]" if pivot_recording else "")
                      + ("  [AXE REC]" if spin_recording else "")
                      + (f"  [DIAG {diag.n}/{DIAG_FRAMES}]" if diag.active else "")
@@ -2017,10 +2055,7 @@ def track(cam_id, calib_path):
             break
 
     log.stop()
-    if grabber:
-        grabber.stop()
-    else:
-        cap.release()
+    source.close()
     cv2.destroyAllWindows()
 
 
