@@ -31,8 +31,8 @@ de la stéréo : précision ≈ 0,3 mm par pixel à 25 cm.
 | Arête du dodécaèdre (mesurée) | 18,0 mm | `poc_tracking_aruco.py` → `DODECA_EDGE` |
 | Carré noir des marqueurs (mesuré) | 13,0 mm | `poc_tracking_aruco.py` → `DODECA_MARKER_LEN` |
 | Ids | sonde 0-10, peau 11-19, plaque 20-31, aiguille 32-42 | `DICT_4X4_50` |
-| Caméra gauche (global shutter IMX296) | 1456 × 1088 | `reglages.py` → `SIZE_LEFT` |
-| Caméra droite (8 MP) | 1600 × 1200 (sinon 2048 × 1536) | `reglages.py` → `SIZE_RIGHT` |
+| Caméras (montage actuel : deux 8 MP rolling shutter) | 1600 × 1200 chacune | `reglages.py` → `SIZE_LEFT`, `SIZE_RIGHT` |
+| Plus tard : caméra gauche global shutter IMX296 | 1456 × 1088 | `SIZE_LEFT`, puis recalibrer |
 | Planche ChArUco | 7 × 5 cases de 30 mm, marqueurs 22 mm | `reglages.py` (à mesurer après impression) |
 | Planche peau | 3 × 3 marqueurs de 20 mm, espace 5 mm | `reglages.py` (à mesurer après impression) |
 

@@ -15,9 +15,12 @@ import cv2
 # Vérification : masquer la caméra de gauche -> l'image de GAUCHE devient noire.
 INDEX_LEFT, INDEX_RIGHT = 1, 2
 # Résolutions (format 4:3 = champ complet du capteur). Les deux peuvent différer.
-SIZE_LEFT = (1456, 1088)       # Arducam IMX296 global shutter (résolution native)
-SIZE_RIGHT = (1600, 1200)      # caméra 8 MP rolling shutter (sinon (2048, 1536))
-GLOBAL_SHUTTER = "gauche"      # informatif : côté de la caméra global shutter
+# Montage ACTUEL : deux caméras 8 MP rolling shutter identiques.
+SIZE_LEFT = (1600, 1200)       # caméra 8 MP (sinon (2048, 1536) ou (1280, 960))
+SIZE_RIGHT = (1600, 1200)      # caméra 8 MP
+GLOBAL_SHUTTER = None          # aucune pour l'instant
+# Quand l'Arducam IMX296 global shutter arrivera : la mettre à GAUCHE avec
+# SIZE_LEFT = (1456, 1088), GLOBAL_SHUTTER = "gauche", puis REFAIRE toute la calibration.
 # Mise au point fixe par caméra (None = autofocus seulement coupé). À régler avec
 # capture_charuco.py (touches f / g), puis à ne plus toucher.
 FOCUS_LEFT = None
