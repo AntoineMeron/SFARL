@@ -16,7 +16,7 @@ de la stéréo : précision ≈ 0,3 mm par pixel à 25 cm.
 | `capture_charuco.py` | Capture des paires de calibration (planche ChArUco, vues partielles acceptées) |
 | `calibration_stereo.py` | Calibration des deux caméras (résolutions différentes acceptées) puis stéréo → `stereo_params.npz` |
 | `controle_calibration.py` | Contrôle chiffré : écart vertical G/D, taille des cases, distance |
-| `planche_peau.py` | Planche ArUco ids 11-19 à poser sur le fantôme (plan de la peau en direct) |
+| `planche_peau.py` | (optionnel) planche ArUco ids 11-19 à poser sur le fantôme |
 | `suivi_stereo.py` | **Suivi stéréo** (même interface que le programme d'origine) |
 | `stereo_core.py` | Bibliothèque : rectification, triangulation, pose 3D (Kabsch), ChArUco |
 | `poc_tracking_aruco.py` | Programme mono-caméra de l'autre groupe (toujours utilisable seul) |
@@ -34,7 +34,7 @@ de la stéréo : précision ≈ 0,3 mm par pixel à 25 cm.
 | Caméras (montage actuel : deux 8 MP rolling shutter) | 1600 × 1200 chacune | `reglages.py` → `SIZE_LEFT`, `SIZE_RIGHT` |
 | Plus tard : caméra gauche global shutter IMX296 | 1456 × 1088 | `SIZE_LEFT`, puis recalibrer |
 | Planche ChArUco | 7 × 5 cases de 30 mm, marqueurs 22 mm | `reglages.py` (à mesurer après impression) |
-| Planche peau | 3 × 3 marqueurs de 20 mm, espace 5 mm | `reglages.py` (à mesurer après impression) |
+| Référence de hauteur | plan de la plaque fantôme (+ `PLATE_TO_SKIN_MM`, 0 par défaut) | `suivi_stereo.py` → `SKIN_REFERENCE` |
 
 ## Enchaînement
 
@@ -47,11 +47,14 @@ de la stéréo : précision ≈ 0,3 mm par pixel à 25 cm.
 4. **Calibration** : `python calibration_stereo.py`. Viser RMS < 0,5 px par caméra (jusqu'à
    ~1 px acceptable), RMS stéréo < 1 px, aucun message ATTENTION.
 5. **Contrôle** : `python controle_calibration.py` : écart vertical < 2 px, case 30,00 ± 0,15 mm.
-6. **Planche peau** : `python planche_peau.py`, imprimer, coller à plat sur le fantôme à côté
-   du point d'entrée, mesurer le carré noir (`SKIN_MARKER_MM`).
+6. **Plaque fantôme** (ids 20-31, `python Aruco.py` → `2_plaque_fantome.pdf`) : fixée, vue
+   par les deux caméras. La hauteur et la profondeur de la pointe sont mesurées par rapport à
+   son plan (`SKIN_REFERENCE = "plaque"`). Si la surface d'entrée est plus haute que la
+   plaque, mettre cette hauteur dans `PLATE_TO_SKIN_MM`. Autres choix possibles :
+   `"planche"` (planche peau ids 11-19, `planche_peau.py`) ou `"palpage"` (touches `3`/`4`).
 7. **Suivi** : `python suivi_stereo.py`. Refaire les calibrations de l'instrument avec ce
-   programme : pivot (`P`), axe (`A`), repère sonde (`1`/`2`). La surface (`3`/`4`) est
-   remplacée par la planche peau tant qu'elle est vue.
+   programme : pivot (`P`), axe (`A`), repère sonde (`1`/`2`). Les touches `3`/`4` ne servent
+   qu'en mode `"palpage"`.
 8. **Enregistrement** (`R`) puis `python lissage_trajectoire.py poses_<date>.csv` : inchangés.
 
 ## Ce qui change dans la mesure

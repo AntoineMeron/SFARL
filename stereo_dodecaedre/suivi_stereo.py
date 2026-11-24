@@ -10,7 +10,8 @@ chaque pose est mesurée avec DEUX caméras :
     plusieurs mm en mono-caméra dans l'axe de la caméra) ;
   - objet vu par UNE seule caméra (main devant l'autre) : secours mono-caméra (solvePnP du
     code d'origine), avec la fiabilité correspondante pour le filtre de Kalman ;
-  - planche « peau » (ids 11-19) posée sur le fantôme : plan de la peau mis à jour en direct.
+  - hauteur / profondeur de la pointe mesurée par rapport au plan de la plaque fantôme
+    (SKIN_REFERENCE = "plaque", par défaut), ou à une planche « peau » / une surface palpée.
 
     python suivi_stereo.py [--params stereo_params.npz]
 
@@ -35,7 +36,12 @@ MAX_RMS_TOOL_MM = 1.0          # écart modèle / mesure toléré (dodécaèdres
 MAX_RMS_PLATE_MM = 1.5         # (plaque fantôme)
 MIN_FACING_COS = trk.MIN_FACING_COS
 STEREO_PX_NOISE = 0.3          # bruit supposé sur un coin (px), pour la covariance stéréo
-USE_SKIN_BOARD = True          # plan de la peau mesuré sur la planche ids 11-19
+# Surface de référence pour la HAUTEUR / PROFONDEUR de la pointe :
+#   "plaque"  : le plan de la plaque fantôme (ids 20-31), décalé de PLATE_TO_SKIN_MM ;
+#   "planche" : la planche peau ids 11-19 posée sur le fantôme (mesurée en direct) ;
+#   "palpage" : surface touchée avec la pointe (touches 3 / 4 du programme d'origine).
+SKIN_REFERENCE = "plaque"
+PLATE_TO_SKIN_MM = 0.0         # hauteur de la surface de référence au-dessus de la plaque
 SKIN_MIN_MARKERS = 2           # marqueurs de la planche peau nécessaires
 SKIN_AVG_MAX = 150             # moyenne glissante du plan de peau (images)
 SKIN_MOVE_MM, SKIN_MOVE_DEG = 1.0, 1.0   # écart qui signale un vrai déplacement du fantôme
@@ -165,6 +171,13 @@ class SkinPlane:
 # Suivi stéréo : la mesure change, le filtrage est celui du code d'origine
 # ---------------------------------------------------------------------------
 
+def set_plate_reference():
+    """Surface de référence = plan de la plaque fantôme, relevé de PLATE_TO_SKIN_MM.
+    Repère plaque : z vers la table ; surface z = -h ; normale vers l'extérieur (-z)."""
+    trk.skin_plane = np.array([0.0, 0.0, -1.0, -PLATE_TO_SKIN_MM / 1000.0])
+    trk.calib_state["peau"] = True
+
+
 class StereoTracker(trk.Tracker):
 
     def __init__(self, rig, size_left):
@@ -177,6 +190,8 @@ class StereoTracker(trk.Tracker):
         self.kind, self.cov_left = {}, {}
         self.prev_mono = {}
         self.skin = SkinPlane()
+        if SKIN_REFERENCE == "plaque":
+            set_plate_reference()
 
     # --- mesure -----------------------------------------------------------------
     def _stereo_pose(self, name, sm, centers):
@@ -241,7 +256,7 @@ class StereoTracker(trk.Tracker):
 
         # plan de la peau
         skin_ids = [i for i in self.skin_model if i in sm]
-        if USE_SKIN_BOARD and len(skin_ids) >= SKIN_MIN_MARKERS and out["T_ph"] is not None:
+        if SKIN_REFERENCE == "planche" and len(skin_ids) >= SKIN_MIN_MARKERS and out["T_ph"] is not None:
             pts = self.rig.rect_to_left(np.vstack([sm[i].corners_3d for i in skin_ids])) / 1000.0
             T_inv = np.linalg.inv(out["T_ph"])
             trk.skin_plane = self.skin.update(pts @ T_inv[:3, :3].T + T_inv[:3, 3])
@@ -276,8 +291,9 @@ def main():
         if tuple(int(v) for v in params[key]) != source.sizes[side]:
             print(f"ATTENTION : camera {'gauche' if side == 0 else 'droite'} en {source.sizes[side]}"
                   f" mais calibree en {tuple(params[key])} : refaire la calibration.")
-    print(f"Stereo : baseline {rig.baseline:.1f} mm | plan de peau : "
-          f"{'planche ids 11-19' if USE_SKIN_BOARD else 'palpage (touches 3/4)'}")
+    ref = {"plaque": f"plan de la plaque fantome (+{PLATE_TO_SKIN_MM:g} mm)",
+           "planche": "planche peau ids 11-19", "palpage": "surface palpee (touches 3/4)"}[SKIN_REFERENCE]
+    print(f"Stereo : baseline {rig.baseline:.1f} mm | hauteur mesuree par rapport au {ref}")
     trk.run_tracking(StereoTracker(rig, source.sizes[0]), source, rig.K[0], rig.D[0])
 
 

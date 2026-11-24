@@ -109,7 +109,8 @@ def test_stereo_poses_are_accurate(rig, table):
         assert dp < 0.3 and dr < 0.5, (name, dp, dr)
 
 
-def test_depth_and_relative_orientation(rig, table):
+def test_depth_and_relative_orientation(rig, table, monkeypatch):
+    monkeypatch.setattr(SS, "SKIN_REFERENCE", "planche")
     tr = make_tracker(rig)
     for height in (90.0, 70.0):                        # pointe 4 puis 24 mm sous la peau
         quads, needle, truth = S.scene(table, needle_height=height)
@@ -150,6 +151,7 @@ def test_their_mono_tracker_still_works(rig, table):
 
 
 def test_skin_plane_follows_board_and_thickness(rig, table, monkeypatch):
+    monkeypatch.setattr(SS, "SKIN_REFERENCE", "planche")
     monkeypatch.setattr(R, "SKIN_THICKNESS_MM", 2.0)
     quads, needle, truth = S.scene(table, needle_height=70.0)
     tr = make_tracker(rig)
@@ -159,6 +161,21 @@ def test_skin_plane_follows_board_and_thickness(rig, table, monkeypatch):
     m = trk.phantom_metrics(out["rel"]["sonde"], out["rel"]["aiguille"])
     # peau 2 mm sous la planche -> pointe 2 mm moins profonde
     assert m["profondeur_mm"] == pytest.approx(true_depth(table, truth["aiguille"]) - 2.0, abs=0.3)
+
+
+@pytest.mark.parametrize("offset", [0.0, 15.0])
+def test_height_relative_to_phantom_plate(rig, table, monkeypatch, offset):
+    """Mode par défaut : hauteur mesurée par rapport au plan de la plaque (+ décalage)."""
+    monkeypatch.setattr(SS, "PLATE_TO_SKIN_MM", offset)
+    assert SS.SKIN_REFERENCE == "plaque"
+    tr = make_tracker(rig)
+    quads, needle, truth = S.scene(table, needle_height=70.0)
+    pair = rig.render_pair(quads + needle)
+    for _ in range(5):
+        out = tr.process_pair(*pair, 0.0)
+    m = trk.phantom_metrics(out["rel"]["sonde"], out["rel"]["aiguille"])
+    assert m["ref_plan"] == "peau"
+    assert m["profondeur_mm"] == pytest.approx(true_depth(table, truth["aiguille"]) + offset, abs=0.3)
 
 
 # ---------------------------------------------------------------------------
