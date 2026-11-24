@@ -1,0 +1,108 @@
+"""
+Capture des paires d'images de calibration avec la planche ChArUco.
+
+Avantage du ChArUco sur le damier : chaque coin est identifié, donc la planche peut être
+PARTIELLEMENT visible ; on peut couvrir les bords et les coins de l'image même à 25 cm.
+
+Touches : s = sauvegarder la paire (au moins MIN_COMMON coins vus par les deux caméras)
+          f / g = mise au point caméra GAUCHE (moins / plus)
+          k / l = mise au point caméra DROITE (moins / plus)
+          q = quitter
+
+Mise au point : à régler UNE FOIS, AVANT la première photo (« nettete » maximale), puis
+recopier les valeurs dans FOCUS_LEFT / FOCUS_RIGHT (reglages.py). Dès qu'une paire est
+enregistrée, les touches de mise au point sont bloquées.
+
+Conseils : planche rigide et plane, IMMOBILE au moment de 's', bon éclairage ; varier les
+inclinaisons (±30-45°) et couvrir toute l'image, bords et coins compris (contours gris).
+Retirer les dodécaèdres du champ (la planche utilise aussi les ids 0 à 16).
+"""
+
+import os
+
+import cv2
+import numpy as np
+
+import reglages as R
+from stereo_core import detect_charuco, make_charuco_detector
+
+MIN_COMMON = 12                # coins vus par les deux caméras pour accepter une paire
+FOLDER = "calibration_images"
+FOCUS_FILE = os.path.join(FOLDER, "focus.txt")
+
+
+def sharpness(frame):
+    return cv2.Laplacian(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()
+
+
+def main():
+    os.makedirs(os.path.join(FOLDER, "left"), exist_ok=True)
+    os.makedirs(os.path.join(FOLDER, "right"), exist_ok=True)
+    caps = R.open_pair()
+    detector = make_charuco_detector(R.charuco_board())
+    index = len([f for f in os.listdir(os.path.join(FOLDER, "left")) if f.endswith(".png")])
+    hulls = ([], [])
+
+    while True:
+        frames = R.read_pair(caps)
+        if frames[0] is None:
+            print("Erreur de lecture camera")
+            break
+        det = [detect_charuco(detector, f) for f in frames]
+        n = [0 if d[0] is None else len(d[0]) for d in det]
+        common = 0 if min(n) == 0 else len(np.intersect1d(det[0][0], det[1][0]))
+        ok = common >= MIN_COMMON
+
+        previews = []
+        for side, (frame, (ids, pts)) in enumerate(zip(frames, det)):
+            scale = 450 / frame.shape[0]
+            p = cv2.resize(frame, (int(frame.shape[1] * scale), 450))
+            for h in hulls[side]:
+                cv2.polylines(p, [(h * scale).astype(np.int32)], True, (160, 160, 160), 1)
+            if ids is not None:
+                for q in pts * scale:
+                    cv2.circle(p, (int(q[0]), int(q[1])), 3, (0, 255, 0) if ok else (0, 0, 255), -1)
+            cap = caps[side]
+            cv2.putText(p, f"nettete {sharpness(frame):.0f}  focus {cap.get(cv2.CAP_PROP_FOCUS):g}"
+                           f"  coins {n[side]}", (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+            previews.append(p)
+        msg = f"paires : {index} | coins communs {common} " + ("-> s" if ok else f"(min {MIN_COMMON})")
+        if index > 0:
+            msg += " | mise au point VERROUILLEE"
+        cv2.putText(previews[0], msg, (10, 55), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                    (0, 255, 0) if ok else (0, 0, 255), 2)
+        h = max(p.shape[0] for p in previews)
+        cv2.imshow("Capture ChArUco", cv2.hconcat([cv2.copyMakeBorder(p, 0, h - p.shape[0], 0, 0,
+                                                                       cv2.BORDER_CONSTANT) for p in previews]))
+
+        key = cv2.waitKey(1) & 0xFF
+        if key == ord("s"):
+            if not ok:
+                print(f"Paire REFUSEE : {common} coins communs (il en faut {MIN_COMMON})")
+                continue
+            if index == 0:
+                with open(FOCUS_FILE, "w") as f:
+                    f.write(" ".join(f"{c.get(cv2.CAP_PROP_FOCUS):g}" for c in caps))
+            cv2.imwrite(os.path.join(FOLDER, "left", f"{index:02d}.png"), frames[0])
+            cv2.imwrite(os.path.join(FOLDER, "right", f"{index:02d}.png"), frames[1])
+            for side in (0, 1):
+                hulls[side].append(cv2.convexHull(det[side][1].astype(np.float32)).reshape(-1, 2))
+            print(f"Paire {index} sauvegardee ({common} coins communs)")
+            index += 1
+        elif key in (ord("f"), ord("g"), ord("k"), ord("l")):
+            if index > 0:
+                print("Mise au point VERROUILLEE : des paires sont deja enregistrees. Pour la changer,"
+                      " videz calibration_images/left et right puis relancez.")
+            else:
+                side = 0 if key in (ord("f"), ord("g")) else 1
+                R.change_focus(caps, +5 if key in (ord("g"), ord("l")) else -5, side)
+        elif key == ord("q"):
+            break
+
+    for cap in caps:
+        cap.release()
+    cv2.destroyAllWindows()
+
+
+if __name__ == "__main__":
+    main()

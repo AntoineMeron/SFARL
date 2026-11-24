@@ -1,0 +1,15 @@
+__pycache__/
+.pytest_cache/
+calibration_images/
+stereo_params.npz
+calib.npz
+pivot.npz
+axe_aiguille.npz
+repere_sonde.npz
+surface_fantome.npz
+orientation_*.csv
+poses_*.csv
+poses_*_calib.npz
+lisse_*.csv
+lisse_*.png
+*.pdf
