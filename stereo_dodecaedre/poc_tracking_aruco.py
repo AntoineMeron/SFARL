@@ -9,7 +9,13 @@ Modes :
         --cam accepte aussi l'adresse d'un flux de téléphone : --cam http://192.168.1.20:4747/video
         ESPACE = capturer une vue (varier angles/distances, >= 15 vues)
         C      = lancer la calibration     Q = quitter
-    python poc_tracking_aruco.py track --cam 0 --calib calib.npz
+    python poc_tracking_aruco.py geometrie --cam 0 --calib calib.npz
+        mesure la position RÉELLE de chaque marqueur des dodécaèdres (collage imparfait) :
+        tourner lentement chaque dodécaèdre devant la caméra, le calcul se lance tout seul
+        (--objet aiguille ou --objet sonde pour n'en mesurer qu'un ; C = calculer tout de suite).
+        Résultat : geometrie_aiguille.npz / geometrie_sonde.npz, chargé automatiquement ensuite.
+        Refaire ensuite les calibrations pivot (P) et axe (A) / repère sonde (1/2).
+    python poc_tracking_aruco.py track --cam 0 --calib calib.npz [--exposure -7]
         P      = démarrer/arrêter l'enregistrement pivot (pointe aiguille dans un creux du socle)
         A      = démarrer/arrêter la calibration de l'axe de l'aiguille (rotation dans un guide)
         1 / 2  = palper un point de la face de la sonde / calculer le repère image de la sonde
@@ -20,6 +26,7 @@ Modes :
         R      = démarrer/arrêter l'enregistrement (orientation_*.csv + poses brutes poses_*.csv
                  pour le lissage hors ligne : python lissage_trajectoire.py poses_*.csv)
         M      = mesurer la stabilité   F = rechercher à nouveau la plaque   Q = quitter
+        + / -  = exposition plus longue / plus courte (si --exposure est utilisé)
 
     Plaque fantôme (PLATE_FIXED = True) : cherchée au lancement, puis figée pour toute la mesure.
 
@@ -156,6 +163,16 @@ PLATE_FIXED = True           # plaque cherchée UNE fois au début (moyenne de P
                              # puis figée jusqu'à la fin : plus jamais recherchée ni recalculée.
                              # Seule la touche F relance la recherche (si la caméra ou le fantôme a bougé).
 USE_ROI = True               # recherche des marqueurs seulement autour des cubes déjà trouvés
+USE_ARUCO3 = False           # détection ArUco3 (image réduite) : ~2x plus rapide, MAIS en test elle
+                             # perd les marqueurs de moins de ~40 px (5 sur 17 manqués à 32 px).
+                             # À n'activer que si les marqueurs des dodécaèdres font > 60 px à l'image.
+ARUCO3_MIN_RATIO = 0.0       # plus petit marqueur cherché / plus grand côté de l'image
+DISPLAY_FPS = 30.0           # fenêtres rafraîchies au plus N fois/s (la mesure tourne à pleine vitesse)
+FULL_SCAN_EVERY_FIXED = 45   # plaque figée : scan complet seulement toutes les N images
+# Exposition fixe (None = automatique). Valeur propre au pilote : DirectShow/Windows de -13 (court)
+# à -1 (long), souvent -6 à -8 ; V4L2/Linux en 100 µs (ex. 80). Plus court = moins de flou de bougé.
+CAM_EXPOSURE = None
+CAM_GAIN = None              # gain fixe (None = automatique) : à monter si l'image est trop sombre
 USE_THREAD = True            # acquisition caméra dans un fil séparé (toujours la dernière image)
 
 # Filtre "lisse" : Kalman qui tient compte de la qualité de chaque mesure
@@ -244,6 +261,9 @@ def _try_open(cam, backend, fps):
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAM_SIZE[1])
         cap.set(cv2.CAP_PROP_FPS, fps)
         cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)   # indispensable : l'autofocus invalide la calibration
+        set_exposure(cap, backend, CAM_EXPOSURE)
+        if CAM_GAIN is not None:
+            cap.set(cv2.CAP_PROP_GAIN, CAM_GAIN)
     for _ in range(10):                   # certaines caméras renvoient des images vides au début
         ok, frame = cap.read()
         if ok and frame is not None and frame.size:
@@ -253,9 +273,22 @@ def _try_open(cam, backend, fps):
     return None
 
 
+CAM_BACKEND = None           # pilote de la caméra ouverte (pour régler l'exposition en cours de route)
+
+
+def set_exposure(cap, backend, value):
+    """Exposition manuelle fixe (value), ou automatique si value est None."""
+    if value is None:
+        return
+    manual = 1 if backend == cv2.CAP_V4L2 else 0.25    # code « manuel » selon le pilote
+    cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, manual)
+    cap.set(cv2.CAP_PROP_EXPOSURE, float(value))
+
+
 def open_camera(cam_id, fps=60):
     """Ouvre une caméra par son numéro, ou un flux de téléphone par son adresse
     (DroidCam : http://IP:4747/video, IP Webcam : http://IP:8080/video, RTSP : rtsp://...)."""
+    global CAM_BACKEND
     cam = parse_cam(cam_id)
     if isinstance(cam, str):
         tries = [(cv2.CAP_FFMPEG, "FFmpeg"), (cv2.CAP_ANY, "auto")]
@@ -266,13 +299,42 @@ def open_camera(cam_id, fps=60):
         if cap is not None:
             ok, frame = cap.read()
             h, w = frame.shape[:2] if ok else (0, 0)
-            print(f"Caméra {cam} ouverte via {name} : {w}x{h}")
+            print(f"Caméra {cam} ouverte via {name} : {w}x{h}"
+                  + (f" | exposition fixe {CAM_EXPOSURE}" if CAM_EXPOSURE is not None else ""))
+            CAM_BACKEND = backend
             return cap
+    if isinstance(cam, int):                   # caméra absente : on cherche celles qui répondent
+        print(f"Caméra {cam} introuvable. Recherche des caméras disponibles...")
+        found = []
+        for i in range(6):
+            if i == cam:
+                continue
+            for backend, name in _backends():
+                c = _try_open(i, backend, fps)
+                if c is not None:
+                    found.append((i, c, name))
+                    break
+        if found:
+            print("  caméras qui répondent : " + ", ".join(str(i) for i, _, _ in found))
+            choix = None
+            if sys.stdin.isatty():
+                rep = input(f"  Utiliser laquelle ? [Entrée = {found[0][0]}, n = arrêter] : ").strip().lower()
+                if rep != "n":
+                    choix = found[0][0] if rep == "" else (int(rep) if rep.isdigit() else None)
+            for i, c, name in found:
+                if i == choix:
+                    print(f"Caméra {i} ouverte via {name}. ATTENTION : calib.npz doit avoir été fait avec"
+                          " CETTE caméra, sinon refais 'calib' avec --cam " + str(i))
+                    CAM_BACKEND = _backends()[[n for _, n in _backends()].index(name)][0]
+                    return c
+                c.release()
     hint = ("Vérifie que le téléphone et le PC sont sur le MÊME Wi-Fi, que l'application du téléphone"
             " est ouverte, et ouvre cette adresse dans un navigateur du PC pour tester."
             if isinstance(cam, str) else
             "Lance 'python poc_tracking_aruco.py cameras' pour voir les numéros disponibles, et ferme"
-            " les autres logiciels qui utilisent la caméra (Teams, Zoom, appli Caméra, OBS...).")
+            " les autres logiciels qui utilisent la caméra (Teams, Zoom, appli Caméra, OBS...). Sur Mac :"
+            " caméra externe branchée directement (sans hub) ? iPhone (Caméra de continuité) déverrouillé"
+            " et à proximité ? Autorisation Caméra donnée au Terminal (Réglages > Confidentialité) ?")
     raise RuntimeError(f"Caméra {cam} : impossible d'obtenir une image. {hint}")
 
 
@@ -406,11 +468,42 @@ def tool_faces():
     return dodeca_faces(TOOL_EDGE) if TOOL_SHAPE == "dodecaedre" else cube_faces(TOOL_EDGE)
 
 
-def tool_board(first_id):
-    """Planche ArUco du support (cube ou dodécaèdre) dont le premier id est first_id."""
+def nominal_tool_obj():
+    """Coins théoriques des marqueurs du support (N faces, 4 coins, 3), ordre ArUco HG, HD, BD, BG."""
     m = TOOL_MARKER_LEN / 2
-    obj = [np.array([c - m * u + m * v, c + m * u + m * v, c + m * u - m * v, c - m * u - m * v],
-                    np.float32) for c, u, v, _ in tool_faces()]
+    return np.array([[c - m * u + m * v, c + m * u + m * v, c + m * u - m * v, c - m * u - m * v]
+                     for c, u, v, _ in tool_faces()], np.float64)
+
+
+GEOM_FILES = {PROBE_IDS_START: "geometrie_sonde.npz", NEEDLE_IDS_START: "geometrie_aiguille.npz"}
+geom_state = {}                  # first_id -> True si la géométrie mesurée est utilisée
+
+
+def load_tool_obj(first_id, verbose=True):
+    """Géométrie MESURÉE du support (mode geometrie) si elle existe et correspond au support
+    actuel, sinon le modèle théorique."""
+    obj = nominal_tool_obj()
+    path = os.path.join(OUTPUT_DIR, GEOM_FILES.get(first_id, ""))
+    geom_state[first_id] = False
+    if first_id in GEOM_FILES and os.path.exists(path):
+        d = np.load(path)
+        if str(d["forme"]) == TOOL_SHAPE and d["obj"].shape == obj.shape \
+                and abs(float(d["edge"]) - TOOL_EDGE) < 1e-6 and abs(float(d["marker"]) - TOOL_MARKER_LEN) < 1e-6:
+            obj = d["obj"].astype(np.float64)
+            geom_state[first_id] = True
+            if verbose:
+                print(f"  géométrie mesurée chargée : {GEOM_FILES[first_id]}")
+        elif verbose:
+            print(f"  {GEOM_FILES[first_id]} ignoré : mesuré avec d'autres dimensions (arête / marqueur)."
+                  " Refaire le mode geometrie.")
+    return obj
+
+
+def tool_board(first_id, obj=None):
+    """Planche ArUco du support dont le premier id est first_id (géométrie mesurée si disponible)."""
+    if obj is None:
+        obj = load_tool_obj(first_id)
+    obj = [np.asarray(o, np.float32) for o in obj]
     return cv2.aruco.Board(obj, DICT, np.arange(first_id, first_id + len(obj), dtype=np.int32))
 
 
@@ -682,17 +775,20 @@ def estimate_pose(board, corners, ids, K, dist, prev=None):
     return (rvec, tvec, err, len(keep), spread), f"OK ({info})"
 
 
-def draw_grid(state, plate_ok):
-    """Vue de dessus : grille en mm, plaque, croix pour chaque objet, distance entre eux.
-    state[name] = {"p": position mm (3,), "head": direction (2,), "t": instant de la dernière mesure}"""
+_GRID_BG = None                  # fond de la grille (quadrillage, plaque), dessiné une seule fois
+
+
+def _grid_px(x, y):
+    xmin, _, ymin, _ = GRID_RANGE_MM
+    return int(round((x - xmin) * GRID_SCALE)), int(round((y - ymin) * GRID_SCALE))
+
+
+def _grid_background():
     xmin, xmax, ymin, ymax = GRID_RANGE_MM
     s = GRID_SCALE
     W, H_grid = int((xmax - xmin) * s), int((ymax - ymin) * s)
-    panel = 110
-    img = np.full((H_grid + panel, W, 3), 255, np.uint8)
-
-    def px(x, y):
-        return int(round((x - xmin) * s)), int(round((y - ymin) * s))
+    img = np.full((H_grid + 110, W, 3), 255, np.uint8)
+    px = _grid_px
 
     # quadrillage : trait fin tous les 10 mm, plus marqué tous les 50 mm
     for x in range(int(np.ceil(xmin / 10) * 10), xmax + 1, 10):
@@ -716,6 +812,20 @@ def draw_grid(state, plate_ok):
     cv2.arrowedLine(img, px(0, 0), px(0, 30), (0, 170, 0), 2, tipLength=0.25)
     cv2.putText(img, "x", px(33, 4), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 220), 1)
     cv2.putText(img, "y", px(-8, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 170, 0), 1)
+    return img
+
+
+def draw_grid(state, plate_ok):
+    """Vue de dessus : grille en mm, plaque, croix pour chaque objet, distance entre eux.
+    state[name] = {"p": position mm (3,), "head": direction (2,), "t": instant de la dernière mesure}"""
+    global _GRID_BG
+    if _GRID_BG is None:
+        _GRID_BG = _grid_background()
+    img = _GRID_BG.copy()
+    px = _grid_px
+    H_grid = int((GRID_RANGE_MM[3] - GRID_RANGE_MM[2]) * GRID_SCALE)
+    w_mm = (4 * PHANTOM_MARKER_LEN + 3 * PHANTOM_SEP) * 1000
+    h_mm = (3 * PHANTOM_MARKER_LEN + 2 * PHANTOM_SEP) * 1000
 
     now = time.perf_counter()
     visible = {}
@@ -1221,6 +1331,274 @@ def calibrate(cam_id, out):
 
 
 # ---------------------------------------------------------------------------
+# Géométrie réelle des dodécaèdres (mode geometrie)
+GEOM_MIN_VIEWS = 10          # vues de face nécessaires pour mesurer un marqueur
+GEOM_AUTO_FRAMES = 80        # calcul automatique dès N images gardées et toutes les faces assez vues...
+GEOM_MAX_FRAMES = 800        # ... ou dans tous les cas à N images (faces jamais vues : modèle théorique)
+GEOM_NEW_VIEW_DEG = 4.0      # une image n'est gardée que si l'objet a tourné d'au moins N degrés
+GEOM_RELAXED_ERR_PX = 10.0   # tolérance de reprojection pendant la mesure (le modèle théorique peut être faux)
+GEOM_FACING_COS = 0.5        # un marqueur n'est mesuré que s'il est vu à moins de 60° de face
+GEOM_ITERS = 25              # tours au plus (arrêt dès que l'erreur ne baisse plus)
+
+
+def kabsch_align(P, Q):
+    """Déplace le nuage P (N,3) pour qu'il se superpose au mieux à Q (rotation + translation)."""
+    pc, qc = P.mean(axis=0), Q.mean(axis=0)
+    U, _, Vt = np.linalg.svd((P - pc).T @ (Q - qc))
+    d = np.sign(np.linalg.det(Vt.T @ U.T))
+    R = Vt.T @ np.diag([1.0, 1.0, d]) @ U.T
+    return (P - pc) @ R.T + qc
+
+
+def _face_normal(quad):
+    u, v = quad[1] - quad[0], quad[0] - quad[3]
+    return _unit(np.cross(u, v))
+
+
+def _refine_face(F, views, sq, K, dist, iters=6):
+    """Pose F (repère marqueur -> repère support) qui minimise l'erreur de reprojection des 4 coins
+    du marqueur sur toutes les vues où il est vu (Gauss-Newton, jacobienne numérique).
+    views : liste de (T_j support -> caméra, coins image (4,2))."""
+    img = np.concatenate([v[1] for v in views])
+
+    def proj(G):
+        out = []
+        for T, _ in views:
+            M = T @ G
+            p, _ = cv2.projectPoints(sq, cv2.Rodrigues(M[:3, :3])[0], M[:3, 3], K, dist)
+            out.append(p.reshape(4, 2))
+        return np.concatenate(out)
+
+    for _ in range(iters):
+        r = (img - proj(F)).ravel()
+        J = np.empty((r.size, 6))
+        for i in range(6):
+            d = np.zeros(6)
+            d[i] = 1e-6
+            J[:, i] = (proj(F @ to_T(d[:3], d[3:])) - proj(F)).ravel() / 1e-6
+        A = J.T @ J
+        step = np.linalg.solve(A + 1e-9 * np.trace(A) * np.eye(6), J.T @ r)
+        F = F @ to_T(step[:3], step[3:])
+        if np.linalg.norm(step[:3]) < 1e-7 and np.linalg.norm(step[3:]) < 1e-8:
+            break
+    return F
+
+
+def solve_tool_geometry(frames, first_id, K, dist, iters=GEOM_ITERS, verbose=True):
+    """Ajustement de faisceaux par blocs. frames : liste de (corners, ids) où le support est vu avec
+    au moins 2 faces. On alterne : (1) pose du support dans chaque image avec le modèle courant ;
+    (2) pose de chaque marqueur dans le repère du support, qui minimise l'erreur de reprojection
+    sur TOUTES les images où il est vu de face. Après chaque tour, le modèle est recalé sur le modèle
+    théorique (même repère : les calibrations pivot / axe / sonde restent proches).
+    Renvoie (modèle (N,4,3), vues par face, erreur de reprojection médiane avant, après)."""
+    global MAX_REPROJ_ERR_PX
+    saved_err, MAX_REPROJ_ERR_PX = MAX_REPROJ_ERR_PX, GEOM_RELAXED_ERR_PX
+    try:
+        return _solve_tool_geometry(frames, first_id, K, dist, iters, verbose)
+    finally:
+        MAX_REPROJ_ERR_PX = saved_err
+
+
+def _solve_tool_geometry(frames, first_id, K, dist, iters, verbose):
+    nominal = nominal_tool_obj()
+    model = nominal.copy()
+    m = TOOL_MARKER_LEN / 2
+    sq = np.array([[-m, m, 0], [m, m, 0], [m, -m, 0], [-m, -m, 0]], np.float64)
+    nf = len(model)
+    err_hist, counts = [], np.zeros(nf, int)
+
+    def face_T(q):                       # repère marqueur (centre, u, v, n) -> repère support
+        u = _unit(q[1] - q[0])
+        n = _face_normal(q)
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = np.column_stack([u, np.cross(n, u), n]), q.mean(axis=0)
+        return T
+
+    for it in range(iters + 1):
+        board = tool_board(first_id, model)
+        views = {k: [] for k in range(nf)}
+        errs = []
+        for corners, ids in frames:
+            res, _ = estimate_pose(board, corners, ids, K, dist)
+            if res is None or res[3] < 2:
+                continue
+            errs.append(res[2])
+            T = to_T(res[0], res[1])
+            for c, i in zip(corners, np.asarray(ids).ravel()):
+                k = int(i) - first_id
+                if not 0 <= k < nf:
+                    continue
+                n = T[:3, :3] @ _face_normal(model[k])
+                ctr = T[:3, :3] @ model[k].mean(axis=0) + T[:3, 3]
+                if n @ -_unit(ctr) < GEOM_FACING_COS:
+                    continue
+                views[k].append((T, np.asarray(c, np.float64).reshape(4, 2)))
+        err_hist.append(float(np.median(errs)) if errs else np.nan)
+        if verbose:
+            print(f"  tour {it} : erreur de reprojection médiane {err_hist[-1]:.3f} px")
+        if it == iters or (it >= 3 and err_hist[-2] - err_hist[-1] < 0.002):
+            break
+        counts = np.array([len(views[k]) for k in range(nf)])
+        new = model.copy()
+        for k in range(nf):
+            if counts[k] >= GEOM_MIN_VIEWS:
+                F = _refine_face(face_T(model[k]), views[k], sq, K, dist)
+                new[k] = sq @ F[:3, :3].T + F[:3, 3]
+        model = kabsch_align(new.reshape(-1, 3), nominal.reshape(-1, 3)).reshape(model.shape)
+    return model, counts, err_hist[0], err_hist[-1]
+
+
+def geometry_report(model):
+    nominal = nominal_tool_obj()
+    rows = []
+    for k, (q, q0) in enumerate(zip(model, nominal)):
+        d_mm = np.linalg.norm(q.mean(axis=0) - q0.mean(axis=0)) * 1000
+        d_deg = np.degrees(np.arccos(np.clip(_face_normal(q) @ _face_normal(q0), -1, 1)))
+        u, u0 = q[1] - q[0], q0[1] - q0[0]
+        rows.append((k, d_mm, d_deg, np.degrees(np.arctan2(np.cross(u0, u) @ _face_normal(q0), u0 @ u))))
+    return rows
+
+
+def _finish_geometry(name, first, frames, K, dist):
+    """Calcule, affiche et enregistre la géométrie d'un support. Renvoie True si enregistrée."""
+    print(f"\n=== Géométrie {name} : calcul sur {len(frames)} images ===")
+    model, counts, e0, e1 = solve_tool_geometry(frames, first, K, dist)
+    print(f"Erreur de reprojection médiane : {e0:.3f} px (modèle théorique) -> {e1:.3f} px (mesuré)")
+    for (f, d_mm, d_deg, rot), n in zip(geometry_report(model), counts):
+        flag = "" if n >= GEOM_MIN_VIEWS else "   (pas assez vu : position théorique gardée)"
+        warn = "   <- GROS écart : autocollant décollé, tourné ou sur la mauvaise face ?" \
+            if (d_mm > 1.5 or d_deg > 5 or abs(rot) > 5) and n >= GEOM_MIN_VIEWS else ""
+        print(f"  {TOOL_FACE_NAMES[f]:>3} : décalage {d_mm:4.2f} mm | inclinaison {d_deg:4.2f} deg |"
+              f" rotation {rot:+5.2f} deg | {n:4d} vues{flag}{warn}")
+    if not e1 < e0:
+        print("Pas d'amélioration : rien n'est enregistré (images floues ? montre plus d'angles).")
+        return False
+    path = os.path.join(OUTPUT_DIR, GEOM_FILES[first])
+    np.savez(path, obj=model, forme=TOOL_SHAPE, edge=TOOL_EDGE, marker=TOOL_MARKER_LEN,
+             counts=counts, err_before=e0, err_after=e1)
+    print(f"Géométrie {name} sauvegardée dans {path}")
+    print("  -> à refaire ensuite dans le suivi : " + ("pivot (P) et axe (A)." if name == "aiguille"
+                                                       else "repère sonde (1/2)."))
+    return True
+
+
+def geometry_mode(cam_id, calib_path, objets=("sonde", "aiguille")):
+    """Mesure la géométrie réelle des dodécaèdres présents dans le champ, sans rien régler :
+    toute image où au moins 2 faces d'un support sont détectées (et où il a un peu tourné) est
+    gardée ; le calcul se lance tout seul. C = calculer tout de suite, Q = quitter."""
+    data = np.load(calib_path)
+    K, dist = data["K"], data["dist"]
+    n_faces = len(tool_faces())
+    firsts = {"sonde": PROBE_IDS_START, "aiguille": NEEDLE_IDS_START}
+    obj = {n: {"first": firsts[n], "frames": [], "seen": np.zeros(n_faces, int), "R": None,
+               "board": tool_board(firsts[n], nominal_tool_obj()), "done": False, "now": 0,
+               "why": "aucun marqueur de cet objet vu"}
+           for n in objets}
+    msg, msg_t = "", 0.0                          # message affiché quelques secondes dans la fenêtre
+    others = {n: f for n, f in firsts.items() if n not in objets}
+    params = cv2.aruco.DetectorParameters()
+    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+    params.cornerRefinementMaxIterations = 50
+    params.cornerRefinementMinAccuracy = 0.01
+    detector = cv2.aruco.ArucoDetector(DICT, params)
+    cap = open_camera(cam_id)
+    print("Géométrie des dodécaèdres : tourne LENTEMENT chaque dodécaèdre devant la caméra (un à la fois"
+          " ou les deux), pour montrer toutes ses faces. Le calcul se lance tout seul.\n"
+          "C = calculer maintenant avec ce qui a été vu | Q = quitter\n"
+          "IMPORTANT : clique d'abord sur la fenêtre vidéo, sinon les touches ne sont pas reçues.")
+    global MAX_REPROJ_ERR_PX
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        corners, ids, _ = detector.detectMarkers(gray)
+        vis = frame.copy()
+        if ids is not None:
+            cv2.aruco.drawDetectedMarkers(vis, corners, ids)
+        flat = [] if ids is None else [int(i) for i in np.asarray(ids).ravel()]
+        for name, o in obj.items():
+            mine = [k - o["first"] for k in flat if 0 <= k - o["first"] < n_faces]
+            o["now"] = len(mine)
+            if o["done"]:
+                continue
+            if len(mine) < 2:
+                o["why"] = ("aucun marqueur de cet objet vu" if not mine else
+                            "1 seule face vue : incline l'objet pour en montrer 2 ou plus")
+                continue
+            saved, MAX_REPROJ_ERR_PX = MAX_REPROJ_ERR_PX, GEOM_RELAXED_ERR_PX
+            res, why = estimate_pose(o["board"], corners, ids, K, dist)
+            MAX_REPROJ_ERR_PX = saved
+            if res is None:
+                o["why"] = f"pose impossible ({why}) : calib.npz fait avec une AUTRE camera ?"
+                continue
+            R = cv2.Rodrigues(res[0])[0]
+            if o["R"] is not None and rot_angle_deg(o["R"], R) < GEOM_NEW_VIEW_DEG:
+                o["why"] = "tourne l'objet (vue trop proche de la precedente)"
+                continue                         # vue trop proche de la précédente
+            o["why"] = "image gardee"
+            o["R"] = R
+            o["frames"].append((tuple(np.array(c, np.float32) for c in corners), np.array(ids).copy()))
+            T = to_T(res[0], res[1])             # une face ne compte que si elle est vue de face
+            for k in mine:
+                q = nominal_tool_obj()[k]
+                ctr = T[:3, :3] @ q.mean(axis=0) + T[:3, 3]
+                if (T[:3, :3] @ _face_normal(q)) @ -_unit(ctr) >= GEOM_FACING_COS:
+                    o["seen"][k] += 1
+            enough = (o["seen"] >= GEOM_MIN_VIEWS).all()
+            if (len(o["frames"]) >= GEOM_AUTO_FRAMES and enough) or len(o["frames"]) >= GEOM_MAX_FRAMES:
+                o["done"] = _finish_geometry(name, o["first"], o["frames"], K, dist) or "echec"
+        y = 30
+        txt = "marqueurs vus : " + (", ".join(str(i) for i in sorted(flat)) if flat else "aucun")
+        for oname, f in others.items():
+            if any(0 <= i - f < n_faces for i in flat):
+                txt += f"  <- ce sont ceux de la {oname.upper()} : relance avec l'objet {oname}"
+        cv2.putText(vis, txt, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4)
+        cv2.putText(vis, txt, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+        y += 34
+        for name, o in obj.items():
+            if o["done"]:
+                txt, col = f"{name} : TERMINE" + (" (echec, voir console)" if o["done"] == "echec" else ""), (0, 200, 0)
+            else:
+                txt = (f"{name} : {o['now']} faces vues | {len(o['frames'])} images gardees"
+                       f" (calcul auto a {GEOM_AUTO_FRAMES} si toutes les faces sont vertes, sinon {GEOM_MAX_FRAMES})")
+                col = (255, 255, 255)
+            cv2.putText(vis, txt, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 0, 0), 4)
+            cv2.putText(vis, txt, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.65, col, 2)
+            if not o["done"]:
+                for k in range(n_faces):
+                    c = (0, 200, 0) if o["seen"][k] >= GEOM_MIN_VIEWS else (0, 0, 230)
+                    cv2.putText(vis, f"{TOOL_FACE_NAMES[k]}:{o['seen'][k]}", (10 + 80 * k, y + 28),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, c, 2)
+                cv2.putText(vis, o["why"], (10, y + 56), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4)
+                cv2.putText(vis, o["why"], (10, y + 56), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 200, 255), 2)
+            y += 95
+        if msg and time.perf_counter() - msg_t < 4.0:
+            h = vis.shape[0]
+            cv2.putText(vis, msg, (10, h - 25), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 0, 0), 5)
+            cv2.putText(vis, msg, (10, h - 25), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 0, 255), 2)
+        cv2.imshow("geometrie", vis)
+        key = cv2.waitKey(1) & 0xFF
+        if key in (ord("c"), ord("C")):
+            for name, o in obj.items():
+                if not o["done"] and len(o["frames"]) >= 20:
+                    msg, msg_t = f"Calcul {name} en cours (voir le Terminal)...", time.perf_counter()
+                    cv2.putText(vis, msg, (10, vis.shape[0] - 25), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 0, 255), 2)
+                    cv2.imshow("geometrie", vis)
+                    cv2.waitKey(1)
+                    o["done"] = _finish_geometry(name, o["first"], o["frames"], K, dist) or "echec"
+                elif not o["done"]:
+                    msg = (f"C : seulement {len(o['frames'])} images gardees pour {name}, il en faut 20"
+                           f" -> {o['why']}")
+                    msg_t = time.perf_counter()
+                    print(msg)
+        if key in (ord("q"), ord("Q")) or all(o["done"] for o in obj.values()):
+            break
+    cap.release()
+    cv2.destroyAllWindows()
+
+
+# ---------------------------------------------------------------------------
 # Optimisations
 def rot_angle_deg(R1, R2):
     c = np.clip((np.trace(R1.T @ R2) - 1) / 2, -1.0, 1.0)
@@ -1454,12 +1832,15 @@ class FrameGrabber:
 
     def _run(self):
         while self.running:
-            ok, f = self.cap.read()
-            if not ok:
+            if not self.cap.grab():              # attend l'image suivante
                 time.sleep(0.005)
                 continue
+            t = time.perf_counter()              # horodatage à l'arrivée, avant le décodage
+            ok, f = self.cap.retrieve()
+            if not ok:
+                continue
             with self.lock:
-                self.frame, self.t, self.n = f, time.perf_counter(), self.n + 1
+                self.frame, self.t, self.n = f, t, self.n + 1
 
     def read(self, last_n, timeout=2.0):
         t0 = time.perf_counter()
@@ -1580,7 +1961,12 @@ class Tracker:
         params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
         params.cornerRefinementMaxIterations = 50
         params.cornerRefinementMinAccuracy = 0.01
+        if USE_ARUCO3:
+            params.useAruco3Detection = True
+            params.minMarkerLengthRatioOriginalImg = ARUCO3_MIN_RATIO
+        self.params = params
         self.detector = cv2.aruco.ArucoDetector(DICT, params)
+
         self.boards = {
             "sonde": tool_board(PROBE_IDS_START),
             "aiguille": tool_board(NEEDLE_IDS_START),
@@ -1613,11 +1999,10 @@ class Tracker:
     def process(self, gray, t):
         self.frame_idx += 1
         lost = [n for n in self.INSTRUMENTS if self.prev[n] is None]
-        if PLATE_FIXED and not USE_PLATE_LOCK:
-            raise SystemExit("PLATE_FIXED = True demande USE_PLATE_LOCK = True")
         locked = USE_PLATE_LOCK and self.plate.T is not None and self.plate.bad == 0
         plate_learning = USE_PLATE_LOCK and not locked
-        full = (not USE_ROI or self.force_full or plate_learning or self.frame_idx % FULL_SCAN_EVERY == 0
+        every = FULL_SCAN_EVERY_FIXED if (PLATE_FIXED and locked) else FULL_SCAN_EVERY
+        full = (not USE_ROI or self.force_full or plate_learning or self.frame_idx % every == 0
                 or (lost and self.frame_idx % FULL_SCAN_LOST_EVERY == 0)
                 or len(lost) == len(self.INSTRUMENTS)
                 or (not locked and self.prev["fantome"] is None))
@@ -1770,7 +2155,9 @@ def print_stability(measure):
 
 
 def track(cam_id, calib_path):
-    global p_needle_tip, needle_axis, T_probe, skin_plane
+    global p_needle_tip, needle_axis, T_probe, skin_plane, CAM_EXPOSURE
+    if PLATE_FIXED and not USE_PLATE_LOCK:
+        raise SystemExit("PLATE_FIXED = True demande USE_PLATE_LOCK = True")
     data = np.load(calib_path)
     K, dist = data["K"], data["dist"]
     calib_size = tuple(int(v) for v in data["size"])
@@ -1795,6 +2182,10 @@ def track(cam_id, calib_path):
     diag = CubeDiag()
     last_n, t_last, fps = 0, time.perf_counter(), 0.0
     measure, measure_t0 = None, 0.0
+    t_disp = 0.0
+    if any(geom_state.values()):
+        print("Géométrie mesurée utilisée pour : " + ", ".join(
+            n for n, f in (("sonde", PROBE_IDS_START), ("aiguille", NEEDLE_IDS_START)) if geom_state.get(f)))
     print("Touches : Q = quitter | P = pivot | A = axe aiguille | 1/2 = repère sonde | 3/4 = surface"
           " | 0 = effacer points | R = CSV orientation | F = réapprendre la plaque | M = stabilité")
 
@@ -1805,10 +2196,12 @@ def track(cam_id, calib_path):
                 print("Plus d'image de la caméra.")
                 break
         else:
-            ok, frame = cap.read()
-            if not ok:
+            if not cap.grab():
                 break
             t_cap = time.perf_counter()
+            ok, frame = cap.retrieve()
+            if not ok:
+                break
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         out = tracker.process(gray, t_cap)
         T, T_ph, status = out["T"], out["T_ph"], out["status"]
@@ -1838,15 +2231,6 @@ def track(cam_id, calib_path):
                     cov = measurement_cov(T[n], tracker.quality[n], K, T_ph_inv[:3, :3]) \
                         / SMOOTH_MEAS_GAIN ** 2
                     log.write_pose(t_cap, n, T_ph_inv @ T[n], cov, n_used, err_px, plate)
-
-        vis = frame.copy()
-        for x0, y0, x1, y1 in out["rois"]:
-            cv2.rectangle(vis, (x0, y0), (x1, y1), (0, 220, 220), 1)
-        for name, T_rel in out["rel"].items():       # axes dessinés à partir des poses filtrées
-            Tn = T_ph @ T_rel
-            cv2.drawFrameAxes(vis, K, dist, cv2.Rodrigues(Tn[:3, :3])[0], Tn[:3, 3], 0.03)
-        if T_ph is not None:
-            cv2.drawFrameAxes(vis, K, dist, cv2.Rodrigues(T_ph[:3, :3])[0], T_ph[:3, 3], 0.03)
 
         if pivot_recording and "aiguille" in T and T_ph is not None:
             # Poses exprimées dans le repère plaque : la calibration reste juste même si la
@@ -1881,12 +2265,17 @@ def track(cam_id, calib_path):
 
         for n, st in out["filtered"].items():
             grid_state[n] = st
-        cv2.imshow("grille 2D", draw_grid(grid_state, T_ph is not None))
-        cv2.imshow("orientation relative", plot.draw(t_cap, log.active))
+        show = time.perf_counter() - t_disp >= 1.0 / DISPLAY_FPS
+        if show:
+            t_disp = time.perf_counter()
+            cv2.imshow("grille 2D", draw_grid(grid_state, T_ph is not None))
+            cv2.imshow("orientation relative", plot.draw(t_cap, log.active))
 
         lines = [f"{name}: {status[name]}" for name in tracker.boards]
         still = [n for n in Tracker.INSTRUMENTS if tracker.stab[n] is not None and tracker.stab[n].still]
-        lines.append("calib: " + calib_summary() + (f"  [palpage {palp['kind']}]" if palp else "")
+        lines.append("calib: " + calib_summary() + (" | geom " + "/".join(
+            n for n, f in (("sonde", PROBE_IDS_START), ("aiguille", NEEDLE_IDS_START)) if geom_state.get(f))
+            if any(geom_state.values()) else "") + (f"  [palpage {palp['kind']}]" if palp else "")
                      + ("  | immobile: " + ", ".join(still) if still else ""))
         if "sonde" in out["rel"]:
             face = apply(out["rel"]["sonde"], P_PROBE_FACE) * 1000
@@ -1927,9 +2316,18 @@ def track(cam_id, calib_path):
                      + ("  [AXE REC]" if spin_recording else "")
                      + (f"  [DIAG {diag.n}/{DIAG_FRAMES}]" if diag.active else "")
                      + ("  [REC CSV]" if log.active else ""))
-        for i, txt in enumerate(lines):
-            cv2.putText(vis, txt, (10, 30 + 30 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
-        cv2.imshow("suivi", vis)
+        if show:
+            vis = frame.copy()
+            for x0, y0, x1, y1 in out["rois"]:
+                cv2.rectangle(vis, (x0, y0), (x1, y1), (0, 220, 220), 1)
+            for name, T_rel in out["rel"].items():       # axes dessinés à partir des poses filtrées
+                Tn = T_ph @ T_rel
+                cv2.drawFrameAxes(vis, K, dist, cv2.Rodrigues(Tn[:3, :3])[0], Tn[:3, 3], 0.03)
+            if T_ph is not None:
+                cv2.drawFrameAxes(vis, K, dist, cv2.Rodrigues(T_ph[:3, :3])[0], T_ph[:3, 3], 0.03)
+            for i, txt in enumerate(lines):
+                cv2.putText(vis, txt, (10, 30 + 30 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
+            cv2.imshow("suivi", vis)
 
         k = cv2.waitKey(1) & 0xFF
         key = chr(k).lower() if k < 128 else ""
@@ -2033,6 +2431,10 @@ def track(cam_id, calib_path):
             measure["orientation"] = []
             measure_t0 = time.perf_counter()
             print(f"Mesure de stabilité pendant {MEASURE_S:g} s : ne touche plus aux cubes")
+        elif k in (ord("+"), ord("="), ord("-")) and CAM_EXPOSURE is not None:
+            CAM_EXPOSURE += 1 if k != ord("-") else -1
+            set_exposure(grabber.cap if grabber else cap, CAM_BACKEND, CAM_EXPOSURE)
+            print(f"Exposition : {CAM_EXPOSURE}  (à reporter dans --exposure ; la calibration reste valable)")
         elif key == "f":
             tracker.plate.reset()
             print("Position de la plaque : nouvelle recherche (laisse la plaque bien visible ~1 s)")
@@ -2049,7 +2451,12 @@ def track(cam_id, calib_path):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", nargs="?", choices=["calib", "track", "cameras"])
+    ap.add_argument("mode", nargs="?", choices=["calib", "track", "cameras", "geometrie"])
+    ap.add_argument("--objet", choices=["aiguille", "sonde", "les2"], default="les2",
+                    help="mode geometrie : support(s) à mesurer (par défaut les deux)")
+    ap.add_argument("--exposure", type=float, default=None,
+                    help="exposition fixe (Windows/DirectShow : -13 court ... -1 long, souvent -7)")
+    ap.add_argument("--gain", type=float, default=None, help="gain fixe de la caméra")
     ap.add_argument("--cam", type=parse_cam, default=0,
                     help="numéro de caméra (0, 1...) ou adresse d'un flux (http://IP:4747/video)")
     ap.add_argument("--out", default="calib.npz")
@@ -2058,6 +2465,10 @@ if __name__ == "__main__":
     ap.add_argument("--height", type=int, default=CAM_SIZE[1])
     args = ap.parse_args()
     CAM_SIZE = (args.width, args.height)
+    if args.exposure is not None:
+        CAM_EXPOSURE = args.exposure
+    if args.gain is not None:
+        CAM_GAIN = args.gain
     # Fichiers rangés à côté du script, quel que soit le dossier du terminal
     script_dir = os.path.dirname(os.path.abspath(__file__))
     OUTPUT_DIR = script_dir
@@ -2068,9 +2479,12 @@ if __name__ == "__main__":
     args.out, args.calib = _here(args.out), _here(args.calib)
     if args.mode is None:   # lancement sans argument (bouton "Run" d'un éditeur, double-clic...)
         print("Que veux-tu faire ?\n  1 = calibrer la caméra\n  2 = suivre les objets"
-              "\n  3 = lister les caméras disponibles")
-        choix = input("Ton choix (1, 2 ou 3) : ").strip()
-        args.mode = {"1": "calib", "3": "cameras"}.get(choix, "track")
+              "\n  3 = lister les caméras disponibles\n  4 = mesurer la géométrie d'un dodécaèdre")
+        choix = input("Ton choix (1, 2, 3 ou 4) : ").strip()
+        args.mode = {"1": "calib", "3": "cameras", "4": "geometrie"}.get(choix, "track")
+        if args.mode == "geometrie":
+            obj = input("Quel objet ? 1 = aiguille, 2 = sonde, 3 = les deux [1] : ").strip()
+            args.objet = {"2": "sonde", "3": "les2"}.get(obj, "aiguille")
         if args.mode != "cameras":
             cam = input(f"Numéro de caméra ou adresse du flux [Entrée = {args.cam}] : ").strip()
             if cam:
@@ -2080,5 +2494,8 @@ if __name__ == "__main__":
         sys.exit(0)
     if args.mode == "calib":
         calibrate(args.cam, args.out)
+    elif args.mode == "geometrie":
+        geometry_mode(args.cam, args.calib,
+                      ("sonde", "aiguille") if args.objet == "les2" else (args.objet,))
     else:
         track(args.cam, args.calib)
