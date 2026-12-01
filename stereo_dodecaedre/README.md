@@ -75,6 +75,19 @@ dodécaèdre ; `Tracker.process` séparé en mesure + `filter_poses` ; covarianc
 `Tracker.measurement_cov` ; boucle d'interface `run_tracking(tracker, source, K, dist)` avec une
 source d'images (`MonoSource` pour une caméra, `StereoSource` pour deux).
 
+## Nouveautés du 01/12/2026 (`poc_tracking_aruco.py`, valables aussi pour `suivi_stereo.py`)
+
+- **Plaque fantôme figée** (`PLATE_FIXED = True`) : cherchée au lancement (moyenne de 30 images),
+  puis plus jamais recalculée. Touche `F` pour la rechercher à nouveau si la caméra ou le fantôme a bougé.
+- **Géométrie réelle des dodécaèdres** : `python poc_tracking_aruco.py geometrie --objet aiguille`
+  (ou `sonde`, ou rien pour les deux). Tourner lentement l'objet jusqu'à ce que toutes les faces
+  soient vertes, le calcul se lance seul → `geometrie_aiguille.npz` / `geometrie_sonde.npz`, chargés
+  automatiquement par le suivi mono ET stéréo. Refaire ensuite P / A (aiguille) ou 1 / 2 (sonde).
+  Simulation (collage à 0,3 mm et 1° près) : erreur sur une pointe à 100 mm de 3,6 mm à 0,6 mm.
+- **Exposition fixe** (mono) : `--exposure -7`, touches `+` / `-` pendant le suivi.
+- **Vitesse** : affichage limité à 30 images/s, fond de la grille 2D en cache, scans complets
+  espacés quand la plaque est figée, horodatage des images à leur arrivée.
+
 ## Tests (banc virtuel)
 
 `python -m pytest test_suivi_stereo.py` (~15 s) et `python simulation.py` (démo complète).
