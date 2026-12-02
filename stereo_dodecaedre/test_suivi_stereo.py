@@ -129,16 +129,40 @@ def test_depth_and_relative_orientation(rig, table, monkeypatch):
 def test_mono_fallback_when_right_camera_is_hidden(rig, table):
     quads, needle, truth = S.scene(table)
     tr = make_tracker(rig)
-    out = tr.process_pair(*rig.render_pair(quads, left_only=needle), 0.0)
+    out = tr.process_pair(*rig.render_pair(quads, left_only=needle), 10.0)
     assert out["stereo"]["kind"]["aiguille"] == ("mono", 0)
     dp, dr = pose_error(rig, truth["aiguille"], out["T"]["aiguille"])
     assert dp < 3.0 and dr < 2.0
     # le filtre fait moins confiance à la mesure mono, surtout en profondeur
     R_ph = np.linalg.inv(out["T"]["fantome"])[:3, :3]
     c_mono = tr.measurement_cov("aiguille", out["T"]["aiguille"], R_ph)
-    tr.process_pair(*rig.render_pair(quads + needle), 0.0)
+    tr.process_pair(*rig.render_pair(quads + needle), 10.1)
     c_stereo = tr.measurement_cov("aiguille", out["T"]["aiguille"], R_ph)
-    assert np.linalg.eigvalsh(c_mono).max() > 4 * np.linalg.eigvalsh(c_stereo).max()
+    assert np.linalg.eigvalsh(c_mono).max() > 2 * np.linalg.eigvalsh(c_stereo).max()
+
+
+def test_no_stereo_mono_flicker(rig, table):
+    """Stéréo perdue un instant : pas de mesure mono (biaisée en profondeur) injectée dans le
+    filtre, il prolonge sa prédiction ; le secours mono ne vient qu'après MONO_AFTER_S."""
+    quads, needle, _ = S.scene(table)
+    both = rig.render_pair(quads + needle)
+    left_only = rig.render_pair(quads, left_only=needle)
+    tr = make_tracker(rig)
+    tr.process_pair(*both, 0.0)
+    out = tr.process_pair(*left_only, 0.1)
+    assert "aiguille" not in out["T"] and "prediction" in out["status"]["aiguille"]
+    assert out["filtered"]["aiguille"]["coast"]                    # pose prolongée par le filtre
+    out = tr.process_pair(*left_only, 0.1 + SS.MONO_AFTER_S)
+    assert out["stereo"]["kind"]["aiguille"] == ("mono", 0)
+
+
+def test_filter_trusts_stereo_realistically(rig, table):
+    quads, needle, _ = S.scene(table)
+    tr = make_tracker(rig)
+    out = tr.process_pair(*rig.render_pair(quads + needle), 0.0)
+    R_ph = np.linalg.inv(out["T"]["fantome"])[:3, :3]
+    sig = np.sqrt(np.linalg.eigvalsh(tr.measurement_cov("aiguille", out["T"]["aiguille"], R_ph)))
+    assert sig.min() >= SS.STEREO_MIN_SIGMA_MM
 
 
 def test_their_mono_tracker_still_works(rig, table):

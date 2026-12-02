@@ -35,7 +35,15 @@ from stereo_core import (StereoRig, estimate_object_pose, fit_plane, markers_to_
 MAX_RMS_TOOL_MM = 1.0          # écart modèle / mesure toléré (dodécaèdres)
 MAX_RMS_PLATE_MM = 1.5         # (plaque fantôme)
 MIN_FACING_COS = trk.MIN_FACING_COS
-STEREO_PX_NOISE = 0.3          # bruit supposé sur un coin (px), pour la covariance stéréo
+# Fiabilité des mesures donnée au filtre de Kalman. Trop optimiste, le filtre prend le
+# tremblement normal pour des « sauts », ignore les mesures puis se réinitialise brutalement
+# (position instable). Valeurs réalistes pour deux webcams non synchronisées :
+STEREO_PX_NOISE = 1.0          # bruit sur un coin (px) ~ erreur de calibration observée
+STEREO_MIN_SIGMA_MM = 0.4      # écart-type minimal d'une position stéréo
+# Secours mono-caméra : seulement si la stéréo manque depuis plus de MONO_AFTER_S (sinon le
+# filtre prolonge sa prédiction), et avec une profondeur jugée moins fiable.
+MONO_AFTER_S = 0.3
+MONO_COV_FACTOR = 4.0          # covariance mono multipliée par ce facteur
 # Surface de référence pour la HAUTEUR / PROFONDEUR de la pointe :
 #   "plaque"  : le plan de la plaque fantôme (ids 20-31), décalé de PLATE_TO_SKIN_MM ;
 #   "planche" : la planche peau ids 11-19 posée sur le fantôme (mesurée en direct) ;
@@ -189,6 +197,7 @@ class StereoTracker(trk.Tracker):
         self.T_LR[:3, 3] /= 1000.0                         # mètres, comme le suivi
         self.kind, self.cov_left = {}, {}
         self.prev_mono = {}
+        self.last_stereo = {}
         self.skin = SkinPlane()
         if SKIN_REFERENCE == "plaque":
             set_plate_reference()
@@ -208,6 +217,7 @@ class StereoTracker(trk.Tracker):
         self.quality[name] = (pose.rms_mm * self.rig.f / z, len(pose.used_ids),
                               float(np.linalg.norm(np.ptp(used, axis=0))) / 1000.0)
         C = pose_covariance(self.rig, pose, self.models[name], STEREO_PX_NOISE)
+        C = C + STEREO_MIN_SIGMA_MM ** 2 * np.eye(3)
         self.cov_left[name] = R1.T @ C @ R1
         self.kind[name] = "stereo"
         return T, f"stereo {len(pose.used_ids)} marq., ecart {pose.rms_mm:.2f} mm"
@@ -246,7 +256,11 @@ class StereoTracker(trk.Tracker):
         for name in self.boards:
             self.kind.pop(name, None)
             res = self._stereo_pose(name, sm, centers)
-            if res is None:
+            if res is not None:
+                self.last_stereo[name] = t
+            elif t - self.last_stereo.get(name, -1e9) < MONO_AFTER_S:
+                res = (None, "stereo perdue un instant : prediction du filtre")
+            else:
                 res = self._mono_pose(name, det)
             if res[0] is not None:
                 T[name] = res[0]
@@ -272,9 +286,9 @@ class StereoTracker(trk.Tracker):
             return trk.SMOOTH_MEAS_GAIN ** 2 * (R_ph_cam @ self.cov_left[name] @ R_ph_cam.T)
         if kind == ("mono", 1):                           # mesure faite dans le repère droit
             T_right = np.linalg.inv(self.T_LR) @ T_cam_obj
-            return trk.measurement_cov(T_right, self.quality[name], self.rig.K[1],
-                                       R_ph_cam @ self.T_LR[:3, :3])
-        return trk.measurement_cov(T_cam_obj, self.quality[name], self.rig.K[0], R_ph_cam)
+            return MONO_COV_FACTOR * trk.measurement_cov(T_right, self.quality[name], self.rig.K[1],
+                                                         R_ph_cam @ self.T_LR[:3, :3])
+        return MONO_COV_FACTOR * trk.measurement_cov(T_cam_obj, self.quality[name], self.rig.K[0], R_ph_cam)
 
 
 def main():
