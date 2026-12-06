@@ -7,11 +7,17 @@ PARTIELLEMENT visible ; on peut couvrir les bords et les coins de l'image même 
 Touches : s = sauvegarder la paire (au moins MIN_COMMON coins vus par les deux caméras)
           f / g = mise au point caméra GAUCHE (moins / plus)
           k / l = mise au point caméra DROITE (moins / plus)
+          - / + = exposition des DEUX caméras (plus courte / plus longue)
           q = quitter
 
 Mise au point : à régler UNE FOIS, AVANT la première photo (« nettete » maximale), puis
 recopier les valeurs dans FOCUS_LEFT / FOCUS_RIGHT (reglages.py). Dès qu'une paire est
 enregistrée, les touches de mise au point sont bloquées.
+
+Exposition : la plus COURTE possible (moins de flou) tant que « lum » reste vers 90-160 et
+« sat » proche de 0 % sur la planche. Trop sombre -> ajouter de la lumière avant de rallonger.
+Recopier ensuite la valeur dans EXPOSURE_LEFT / EXPOSURE_RIGHT. L'exposition peut être
+changée à tout moment : elle n'influence pas la calibration.
 
 Conseils : planche rigide et plane, IMMOBILE au moment de 's', bon éclairage ; varier les
 inclinaisons (±30-45°) et couvrir toute l'image, bords et coins compris (contours gris).
@@ -65,6 +71,11 @@ def main():
             cap = caps[side]
             cv2.putText(p, f"nettete {sharpness(frame):.0f}  focus {cap.get(cv2.CAP_PROP_FOCUS):g}"
                            f"  coins {n[side]}", (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+            lum, sat = R.brightness(frame)
+            good = 90 <= lum <= 160 and sat < 1.0
+            cv2.putText(p, f"expo {cap.get(cv2.CAP_PROP_EXPOSURE):g}  lum {lum:.0f}  sat {sat:.1f}%",
+                        (10, 440), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                        (0, 255, 0) if good else (0, 165, 255), 2)
             previews.append(p)
         msg = f"paires : {index} | coins communs {common} " + ("-> s" if ok else f"(min {MIN_COMMON})")
         if index > 0:
@@ -96,6 +107,8 @@ def main():
             else:
                 side = 0 if key in (ord("f"), ord("g")) else 1
                 R.change_focus(caps, +5 if key in (ord("g"), ord("l")) else -5, side)
+        elif key in (ord("+"), ord("="), ord("-")):
+            R.change_exposure(caps, -1 if key == ord("-") else +1)
         elif key == ord("q"):
             break
 

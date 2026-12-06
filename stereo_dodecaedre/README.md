@@ -12,7 +12,7 @@ de la stéréo : précision ≈ 0,3 mm par pixel à 25 cm.
 
 | Fichier | Rôle |
 |---|---|
-| `reglages.py` | Réglages communs : index, résolution et mise au point de chaque caméra, planche ChArUco, planche peau |
+| `reglages.py` | Réglages communs : index, résolution, mise au point et exposition de chaque caméra, planche ChArUco, planche peau |
 | `capture_charuco.py` | Capture des paires de calibration (planche ChArUco, vues partielles acceptées) |
 | `calibration_stereo.py` | Calibration des deux caméras (résolutions différentes acceptées) puis stéréo → `stereo_params.npz` |
 | `controle_calibration.py` | Contrôle chiffré : écart vertical G/D, taille des cases, distance |
@@ -42,6 +42,11 @@ de la stéréo : précision ≈ 0,3 mm par pixel à 25 cm.
    ~25 cm, plongée ~45°. Masquer la caméra de gauche : l'image de **gauche** doit devenir noire.
 2. **Mise au point** : `python capture_charuco.py`, touches `f`/`g` (gauche) et `k`/`l`
    (droite) jusqu'à la netteté maximale, recopier les valeurs dans `FOCUS_LEFT` / `FOCUS_RIGHT`.
+   **Exposition** (même fenêtre) : touches `-`/`+` pour les deux caméras. Prendre la valeur
+   la plus courte (moins de flou) pour laquelle `lum` reste vers 90-160 et `sat` ≈ 0 %
+   (texte vert) ; si c'est trop sombre, ajouter de la lumière plutôt que rallonger. Recopier
+   dans `EXPOSURE_LEFT` / `EXPOSURE_RIGHT` (Windows : -7 = 8 ms, -8 = 4 ms, -9 = 2 ms).
+   L'exposition ne change pas la calibration : elle peut être retouchée pendant le suivi (`+`/`-`).
 3. **Capture** : `python capture_charuco.py`, 25 à 30 paires (`s`), planche immobile,
    inclinaisons variées, bords et coins de l'image couverts. Dodécaèdres hors du champ.
 4. **Calibration** : `python calibration_stereo.py`. Viser RMS < 0,5 px par caméra (jusqu'à

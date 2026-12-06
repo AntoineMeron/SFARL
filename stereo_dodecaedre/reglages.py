@@ -25,6 +25,21 @@ GLOBAL_SHUTTER = None          # aucune pour l'instant
 # capture_charuco.py (touches f / g), puis à ne plus toucher.
 FOCUS_LEFT = None
 FOCUS_RIGHT = None
+# Exposition FIXE (temps de pose). En automatique, la caméra pose longtemps (1/30-1/60 s)
+# -> flou dès que la main bouge, et chaque caméra choisit un temps différent.
+# Valeurs Windows (DirectShow) : temps de pose = 2^valeur secondes
+#   -5 = 31 ms   -6 = 16 ms   -7 = 8 ms   -8 = 4 ms   -9 = 2 ms   -10 = 1 ms
+# Le plus court possible tant que les marqueurs restent bien contrastés : AJOUTER DE LA
+# LUMIÈRE plutôt que rallonger. À régler avec capture_charuco.py (touches + / -).
+# Changer l'exposition N'INVALIDE PAS la calibration (seules la mise au point, la
+# résolution et la position comptent). None = exposition automatique.
+# (Linux / V4L2 : l'unité est 0,1 ms, ex. 80 = 8 ms.)
+EXPOSURE_LEFT = -7
+EXPOSURE_RIGHT = -7
+# Gain (amplification) : None = ne pas toucher. L'augmenter éclaircit sans flou mais
+# ajoute du bruit (donc du tremblement des coins) : en dernier recours, après la lumière.
+GAIN_LEFT = None
+GAIN_RIGHT = None
 
 # --- Mire de calibration ChArUco (planche de l'autre groupe, Aruco.py) ---------
 # Mesurer après impression : côté d'une case et côté d'un marqueur.
@@ -57,7 +72,45 @@ def skin_board():
 
 # --- Ouverture des caméras ---------------------------------------------------------
 
-def open_camera(index, size, focus):
+def _is_v4l2(cap):
+    try:
+        return cap.getBackendName() == "V4L2"
+    except cv2.error:
+        return False
+
+
+def set_exposure(cap, value, gain=None):
+    """Exposition fixe (value) ou automatique (None). Renvoie False si la caméra refuse.
+    Codes OpenCV du mode : DirectShow 1 = auto, 0.25 = manuel ; V4L2 3 = auto, 1 = manuel."""
+    v4l2 = _is_v4l2(cap)
+    if value is None:
+        cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 3 if v4l2 else 1)
+        return True
+    cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1 if v4l2 else 0.25)
+    ok = cap.set(cv2.CAP_PROP_EXPOSURE, float(value))
+    if gain is not None:
+        cap.set(cv2.CAP_PROP_GAIN, float(gain))
+    return bool(ok)
+
+
+def change_exposure(caps, delta):
+    """Exposition des deux caméras (+1 = deux fois plus long sous Windows)."""
+    for cap in caps:
+        cur = cap.get(cv2.CAP_PROP_EXPOSURE)
+        # Windows : échelle en puissances de 2 -> +1 ; V4L2 : unité 0,1 ms -> x2
+        new = max(1.0, round(cur * 2 ** delta)) if _is_v4l2(cap) else cur + delta
+        set_exposure(cap, new)
+    print("exposition gauche / droite :", [f"{c.get(cv2.CAP_PROP_EXPOSURE):g}" for c in caps],
+          "-> quand c'est bon, recopier dans EXPOSURE_LEFT / EXPOSURE_RIGHT (reglages.py)")
+
+
+def brightness(frame):
+    """(niveau de gris moyen 0-255, % de pixels saturés à 250+)."""
+    g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    return float(g.mean()), 100.0 * float((g >= 250).mean())
+
+
+def open_camera(index, size, focus, exposure=None, gain=None):
     backend = cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY
     cap = cv2.VideoCapture(index, backend)
     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
@@ -69,19 +122,25 @@ def open_camera(index, size, focus):
         cap.set(cv2.CAP_PROP_FOCUS, focus)
     if not cap.isOpened():
         raise RuntimeError(f"Camera {index} introuvable (fermer les autres logiciels qui l'utilisent)")
+    if not set_exposure(cap, exposure, gain):
+        print(f"  ATTENTION : la camera {index} refuse l'exposition manuelle ({exposure}) : "
+              "elle reste en automatique.")
     return cap
 
 
 def open_pair():
     """Ouvre les deux caméras et affiche ce qu'elles fournissent RÉELLEMENT."""
-    caps = [open_camera(INDEX_LEFT, SIZE_LEFT, FOCUS_LEFT),
-            open_camera(INDEX_RIGHT, SIZE_RIGHT, FOCUS_RIGHT)]
+    caps = [open_camera(INDEX_LEFT, SIZE_LEFT, FOCUS_LEFT, EXPOSURE_LEFT, GAIN_LEFT),
+            open_camera(INDEX_RIGHT, SIZE_RIGHT, FOCUS_RIGHT, EXPOSURE_RIGHT, GAIN_RIGHT)]
     for name, cap, size in zip(("gauche", "droite"), caps, (SIZE_LEFT, SIZE_RIGHT)):
-        ok, frame = cap.read()
+        for _ in range(5):                     # laisser la caméra appliquer l'exposition
+            ok, frame = cap.read()
         got = (frame.shape[1], frame.shape[0]) if ok else (0, 0)
+        lum = f", luminosite {brightness(frame)[0]:.0f}/255" if ok else ""
         print(f"camera {name} : {got[0]}x{got[1]} (demande {size[0]}x{size[1]}), "
               f"autofocus={cap.get(cv2.CAP_PROP_AUTOFOCUS):g} (2 = manuel sous Windows), "
-              f"focus={cap.get(cv2.CAP_PROP_FOCUS):g}, {cap.get(cv2.CAP_PROP_FPS):g} images/s")
+              f"focus={cap.get(cv2.CAP_PROP_FOCUS):g}, exposition={cap.get(cv2.CAP_PROP_EXPOSURE):g}"
+              f"{lum}, {cap.get(cv2.CAP_PROP_FPS):g} images/s")
         if got != size:
             print(f"  ATTENTION : la camera {name} ne fournit pas {size[0]}x{size[1]}. "
                   "Choisir une autre resolution dans reglages.py (meme format 4:3 si possible).")

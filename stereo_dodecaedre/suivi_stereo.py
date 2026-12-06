@@ -89,6 +89,10 @@ class StereoSource:
         self.dt_ms = 0.9 * self.dt_ms + 0.1 * abs(t_left - t_right) * 1000
         return (left, right), t_left
 
+    def caps(self):
+        """Caméras ouvertes : utilisé par les touches + / - (exposition) de run_tracking."""
+        return [g.cap for g in self.grab]
+
     def process(self, tracker, frame, t_cap):
         return tracker.process_pair(frame[0], frame[1], t_cap)
 
@@ -301,6 +305,14 @@ def main():
     rig = StereoRig(params)
     trk.load_calibrations()
     source = StereoSource()
+    # touches + / - de run_tracking : même exposition pour les deux caméras
+    trk.CAM_EXPOSURE = R.EXPOSURE_LEFT
+    trk.CAM_BACKEND = cv2.CAP_V4L2 if R._is_v4l2(source.caps()[0]) else cv2.CAP_DSHOW
+    if R.EXPOSURE_LEFT is None or R.EXPOSURE_RIGHT is None:
+        print("ATTENTION : exposition automatique (EXPOSURE_LEFT/RIGHT = None) : flou en mouvement"
+              " et temps de pose différents entre les deux caméras.")
+    elif R.EXPOSURE_LEFT != R.EXPOSURE_RIGHT:
+        print("Note : les touches + / - mettront les deux caméras à la même exposition.")
     for side, key in ((0, "image_size_left"), (1, "image_size_right")):
         if tuple(int(v) for v in params[key]) != source.sizes[side]:
             print(f"ATTENTION : camera {'gauche' if side == 0 else 'droite'} en {source.sizes[side]}"
