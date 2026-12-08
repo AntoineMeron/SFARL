@@ -8,6 +8,16 @@ de la stéréo : précision ≈ 0,3 mm par pixel à 25 cm.
 
 **Tous les fichiers doivent être dans le même dossier.**
 
+
+## Version SIMPLE (branche `stereo-simple`) : à utiliser en premier
+
+`python stereo_simple.py` : plaque + dodécaèdre de l'aiguille -> hauteur de la pointe,
+**sans** filtre, **sans** secours mono, **sans** stabilisateur. Les deux caméras sont
+affichées côte à côte, et cinq lignes (vert / orange / rouge) disent quelle étape bloque :
+caméras, calibration (écart vertical), plaque, aiguille, pointe. Touches : `M` = mesure de
+5 s (moyenne ± écart-type), `R` = CSV, `Q` = quitter. Le pivot (`pivot.npz`) se fait encore
+avec `suivi_stereo.py` (touche `P`). `diag_stereo.py` donne le détail des rejets.
+
 ## Fichiers
 
 | Fichier | Rôle |
