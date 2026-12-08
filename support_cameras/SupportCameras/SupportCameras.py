@@ -32,15 +32,17 @@ import math
 ECART_CAMERAS = 150.0          # distance entre les centres des deux caméras
 DISTANCE_CONVERGENCE = 250.0   # les deux axes se croisent à cette distance (0 = parallèles)
 
-# Cartes caméra - À VÉRIFIER AU PIED À COULISSE avant d'imprimer.
-# FIT0729 (DFRobot 8 MP) : carte 38 x 38 mm, 4 trous M2 (entraxe supposé 34 mm).
+# Cartes caméra. FIT0729 (plan DFRobot) : carte 38 x 38 x 1,6 mm, 4 trous Ø2 à 34 mm
+# d'entraxe, objectif 4,7 mm devant, connecteur 4 broches 6,6 mm DERRIÈRE la carte,
+# centré, à ~12-15 mm sous le centre -> d'où la fenêtre plus haute que large.
 # Quand la global shutter arrive : mettre ses cotes dans CAMERA_GAUCHE.
 CAMERA_GAUCHE = dict(carte=38.0, entraxe_x=34.0, entraxe_z=34.0)
 CAMERA_DROITE = dict(carte=38.0, entraxe_x=34.0, entraxe_z=34.0)
 DIAM_TROU_VIS = 1.8            # 1,8 = vis M2 autotaraudeuse dans le plastique ; 2,4 = vis + écrou
 DIAM_PLOT = 5.5                # plots sur lesquels repose la carte
 HAUTEUR_PLOT = 4.0             # espace entre la plaque et la carte
-FENETRE = 26.0                 # ouverture carrée derrière la carte (composants, connecteur, câble)
+FENETRE_LARGEUR = 26.0         # ouverture derrière la carte (composants, connecteur, câble)
+FENETRE_HAUTEUR = 33.0         # doit dépasser le connecteur (jusqu'à 15,3 mm du centre)
 
 # Structure
 EPAISSEUR_SEMELLE = 6.0
@@ -88,7 +90,8 @@ def construire(K):
         cam = CAMERA_GAUCHE
         g = K.box(-plaque / 2, plaque / 2, -4.0, 0.0, -plaque / 2, plaque / 2)
         g = plots_et_trous(cam, g, lambda x: x)
-        g = K.cut(g, K.box(-FENETRE / 2, FENETRE / 2, -10, 1, -FENETRE / 2, FENETRE / 2))
+        g = K.cut(g, K.box(-FENETRE_LARGEUR / 2, FENETRE_LARGEUR / 2, -10, 1,
+                           -FENETRE_HAUTEUR / 2, FENETRE_HAUTEUR / 2))
         # posé à plat pour l'impression : la face arrière de la plaque sur le plateau
         return K.place(K.rot_x(g, 90.0), 0.0, (0.0, 0.0, 4.0))
 
@@ -117,8 +120,9 @@ def construire(K):
         bloc = K.cut(bloc, K.box(-500, 500, -500, y_arr, EPAISSEUR_SEMELLE, 500))
         bloc = plots_et_trous(cam, bloc, origine)
         corps = K.fuse(corps, bloc)
-        fenetres.append(origine(K.box(-FENETRE / 2, FENETRE / 2, -PROFONDEUR_BLOC - 60, 1.0,
-                                      -FENETRE / 2, FENETRE / 2)))
+        fenetres.append(origine(K.box(-FENETRE_LARGEUR / 2, FENETRE_LARGEUR / 2,
+                                      -PROFONDEUR_BLOC - 60, 1.0,
+                                      -FENETRE_HAUTEUR / 2, FENETRE_HAUTEUR / 2)))
 
         # fentes pour collier de câble, derrière la sortie de la fenêtre
         ys = y_arr - DEBORD_ARRIERE / 2

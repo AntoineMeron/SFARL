@@ -9,7 +9,7 @@ l'inclinaison de l'ensemble (trépied, cale, carton) n'a aucune importance.
 |---|---|
 | `SupportCameras/SupportCameras.py` | Script Fusion 360 (paramètres en tête de fichier) |
 | `support_stereo.stl` / `.step` | Support prêt à imprimer (STL) ou à modifier (STEP) |
-| `gabarit_camera.stl` | Plaque d'essai (10 min) pour vérifier les trous sur la vraie caméra |
+| `gabarit_camera.stl` | Plaque d'essai (10 min) pour vérifier le montage sur la vraie caméra |
 | `outils/export_cadquery.py` | Régénère les STL/STEP sans Fusion (`pip install cadquery`) |
 | `outils/test_noyau_fusion.py` | Vérifie que le script Fusion donne exactement le même solide |
 
