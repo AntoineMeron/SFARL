@@ -44,7 +44,8 @@ PLATE_TO_SKIN_MM = 0.0     # hauteur de la surface du fantôme au-dessus de la p
 MAX_RMS_MM = {"plaque": 1.5, "aiguille": 1.0}    # écart modèle / mesure toléré par marqueur
 MIN_FACING_COS = 0.26      # face vue à plus de ~75° de biais : écartée
 MEASURE_S = 5.0            # durée de la mesure M
-VIEW_W = 1400              # largeur de la fenêtre (les deux images côte à côte)
+VIEW_W = 1400              # largeur de l'image affichée (les deux images côte à côte)
+WINDOW_W = 1100            # largeur de la fenêtre à l'ouverture (redimensionnable à la souris)
 
 GREEN, ORANGE, RED, YELLOW, WHITE = (0, 200, 0), (0, 165, 255), (0, 0, 255), (0, 220, 220), (255, 255, 255)
 
@@ -219,6 +220,8 @@ def main():
     params_det.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
     detector = cv2.aruco.ArucoDetector(R.DICT, params_det)
 
+    cv2.namedWindow("stereo simple", cv2.WINDOW_NORMAL)    # redimensionnable : tout reste visible
+    cv2.resizeWindow("stereo simple", WINDOW_W, int(WINDOW_W * 0.55))
     plate_before, t_prev, fps = None, time.perf_counter(), 0.0
     measure, measure_t0, csv, extra = None, 0.0, None, ""
     while True:
