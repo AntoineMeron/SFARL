@@ -83,8 +83,8 @@ CUBE_MARKER_LEN = 0.024      # côté imprimé du marqueur sur chaque face
 # Forme des supports de marqueurs sur la sonde et l'aiguille : "dodecaedre" ou "cube"
 TOOL_SHAPE = "dodecaedre"
 # Dodécaèdres (dodecaedre.py) : arête de la pièce MESURÉE et côté imprimé des marqueurs
-DODECA_EDGE = 0.0180         # arête du dodécaèdre MESURÉE au pied à coulisse (18,0 mm, 24/11/2026)
-DODECA_MARKER_LEN = 0.0130   # côté du carré noir MESURÉ (13,0 mm ; 13,4 mm théorique dans dodecaedre.py)
+DODECA_EDGE = 0.0182         # arête du dodécaèdre (18,2 mm)
+DODECA_MARKER_LEN = 0.0134   # côté des marqueurs (13,4 mm, affiché par dodecaedre.py)
 if TOOL_SHAPE == "dodecaedre":
     PROBE_IDS_START = 0      # sonde    : ids 0..10  (5_dodecaedre_sonde.pdf)
     NEEDLE_IDS_START = 32    # aiguille : ids 32..42 (4_dodecaedre_aiguille.pdf)
@@ -108,7 +108,7 @@ T_PROBE_DEFAULT[:3, :3] = np.diag([1.0, -1.0, -1.0])
 T_PROBE_DEFAULT[:3, 3] = P_PROBE_FACE
 T_probe = T_PROBE_DEFAULT.copy()     # repère S -> repère du support sonde
 # Pointe de l'aiguille dans le repère du support aiguille (remplacée par la calibration pivot)
-p_needle_tip = np.array([0.0, 0.0, -0.10])
+p_needle_tip = np.array([0.0, 0.0, -0.145])   # 145 mm mesurés à la règle (centre du dodécaèdre -> pointe, 08/12/2026)
 # Direction de l'aiguille (vers la pointe), repère du support aiguille. Par défaut -Z ;
 # remplacée par la calibration de rotation (touche A). La calibration pivot ne donne PAS l'axe.
 needle_axis = np.array([0.0, 0.0, -1.0])
@@ -150,8 +150,17 @@ GRID_SCALE = 3.0                       # pixels par mm
 GRID_LOST_AFTER_S = 0.3                # au-delà, un objet qui n'est plus vu disparaît de la grille
 GRID_ONLY_ON_PLATE = False             # True : n'afficher un objet que s'il est au-dessus de la plaque
 GRID_PLATE_MARGIN_MM = 20              # tolérance autour de la plaque pour GRID_ONLY_ON_PLATE
-# Point suivi sur chaque objet, dans le repère de son cube (0,0,0 = centre du cube)
+# Point suivi sur chaque objet, dans le repère de son support. Remplacé au lancement et après
+# chaque calibration par sync_grid_points() : POINTE de l'aiguille (p_needle_tip) et centre de la
+# face de la sonde (T_probe). Avant : centre du dodécaèdre (0,0,0), ce qui n'est PAS la pointe.
 GRID_POINT = {"sonde": np.zeros(3), "aiguille": np.zeros(3)}
+
+
+def sync_grid_points():
+    """La grille, les valeurs filtrées et la mesure M suivent la pointe de l'aiguille et la face
+    de la sonde (valeurs calibrées si disponibles, sinon valeurs par défaut)."""
+    GRID_POINT["aiguille"] = np.array(p_needle_tip, float).copy()
+    GRID_POINT["sonde"] = np.array(T_probe[:3, 3], float).copy()
 GRID_COLORS = {"sonde": (0, 140, 255), "aiguille": (200, 60, 200)}   # BGR : orange, violet
 
 # --- Optimisations (chacune peut être désactivée pour comparer avant/après) ---
@@ -838,6 +847,9 @@ def draw_grid(state, plate_ok):
             continue
         color = GRID_COLORS[name]
         cx, cy = px(st["p"][0], st["p"][1])
+        if st.get("c") is not None:              # trait support -> point suivi (pointe / face sonde)
+            cv2.line(img, px(st["c"][0], st["c"][1]), (cx, cy), color, 1, cv2.LINE_AA)
+            cv2.circle(img, px(st["c"][0], st["c"][1]), 4, color, -1)
         r = 12
         cv2.line(img, (cx - r, cy - r), (cx + r, cy + r), color, 3)
         cv2.line(img, (cx - r, cy + r), (cx + r, cy - r), color, 3)
@@ -845,7 +857,10 @@ def draw_grid(state, plate_ok):
         cv2.line(img, (cx, cy), (int(cx + 22 * hx), int(cy + 22 * hy)), color, 1)   # orientation
         if st.get("still"):
             cv2.circle(img, (cx, cy), r + 5, color, 1, cv2.LINE_AA)   # cercle = immobile, figé
-        label = name + (" (predit)" if st.get("coast") else "") + (" (immobile)" if st.get("still") else "")
+        what = {"aiguille": "pointe" + ("" if calib_state["pivot"] else " non calibree (P)"),
+                "sonde": "face" + ("" if calib_state["sonde"] else " non calibree")}[name]
+        label = (f"{name} : {what}" + (" (predit)" if st.get("coast") else "")
+                 + (" (immobile)" if st.get("still") else ""))
         cv2.putText(img, label, (cx + 15, cy - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
         visible[name] = st["p"]
 
@@ -867,7 +882,7 @@ def draw_grid(state, plate_ok):
     for i, name in enumerate(["sonde", "aiguille"]):
         st = state.get(name) if name in visible else None
         txt = f"{name} : non vu" if st is None else \
-            f"{name} : x {st['p'][0]:6.1f}  y {st['p'][1]:6.1f}  hauteur {-st['p'][2]:6.1f} mm"
+            f"{name} ({'pointe' if name == 'aiguille' else 'face'}) : x {st['p'][0]:6.1f}  y {st['p'][1]:6.1f}  hauteur {-st['p'][2]:6.1f} mm"
         cv2.putText(img, txt, (10, y0 + 28 + 24 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
                     GRID_COLORS[name], 1)
     if not plate_ok:
@@ -2026,21 +2041,12 @@ class Tracker:
             if res:
                 T[name] = to_T(res[0], res[1])
                 self.quality[name] = res[2:5]
-        return self.filter_poses(T, status, t, full, corners, ids, rois)
 
-    def measurement_cov(self, name, T_cam_obj, R_ph_cam):
-        """Covariance (mm², repère plaque) de la position mesurée de l'objet `name`.
-        Surchargée par le suivi stéréo (suivi_stereo.py)."""
-        return measurement_cov(T_cam_obj, self.quality[name], self.K, R_ph_cam)
-
-    def filter_poses(self, T, status, t, full=True, corners=(), ids=None, rois=()):
-        """Plaque figée, filtrage et stabilisation des poses mesurées T (repère caméra).
-        Séparé de la mesure pour que le suivi stéréo réutilise exactement le même filtrage."""
         if USE_PLATE_LOCK:
-            if full:                             # (plaque figée : update ne change plus rien)
+            if full and not (PLATE_FIXED and locked):
                 self.plate.update(T.get("fantome"))
             T_ph = self.plate.T if self.plate.T is not None else T.get("fantome")
-            status["fantome"] = self.plate.describe(status.get("fantome", ""))
+            status["fantome"] = self.plate.describe(status["fantome"])
         else:
             T_ph = T.get("fantome")
 
@@ -2060,7 +2066,7 @@ class Tracker:
                             self.sf[n] = SmoothFilter(T_rel, t)
                             T_f = T_rel
                         else:
-                            cov = self.measurement_cov(n, T[n], T_ph_inv[:3, :3])
+                            cov = measurement_cov(T[n], self.quality[n], self.K, T_ph_inv[:3, :3])
                             T_f = sf.update(T_rel, cov, t)
                         p = apply(T_f, GRID_POINT[n]) * 1000
                     elif FILTER == "oneeuro":
@@ -2104,7 +2110,7 @@ class Tracker:
                     self.heads[n] = head
                     self.last_seen[n] = t
                     rel[n] = T_f
-                    filtered[n] = {"p": p, "head": head, "t": t, "coast": False,
+                    filtered[n] = {"p": p, "c": T_f[:3, 3] * 1000, "head": head, "t": t, "coast": False,
                                    "still": self.stab[n] is not None and self.stab[n].still}
                 elif recent and FILTER != "aucun":
                     # instrument masqué un instant : on prolonge son mouvement (ou sa pose figée)
@@ -2121,7 +2127,8 @@ class Tracker:
                         p = self.kf[n].predict(t).copy()
                     else:
                         continue
-                    filtered[n] = {"p": p, "head": self.heads[n], "t": self.last_seen[n],
+                    filtered[n] = {"p": p, "c": rel[n][:3, 3] * 1000 if n in rel else None,
+                                   "head": self.heads[n], "t": self.last_seen[n],
                                    "coast": True,
                                    "still": self.stab[n] is not None and self.stab[n].still}
         return {"T": T, "T_ph": T_ph, "status": status, "filtered": filtered,
@@ -2163,72 +2170,34 @@ def print_stability(measure):
     print()
 
 
-class MonoSource:
-    """Source d'images : une seule caméra (programme d'origine). Le suivi stéréo fournit une
-    autre source (suivi_stereo.StereoSource) avec les mêmes méthodes."""
-
-    def __init__(self, cam_id, calib_size):
-        self.cap = open_camera(cam_id)
-        ok, frame = self.cap.read()
-        if not ok:
-            raise RuntimeError("Impossible de lire la caméra")
-        self.size = (frame.shape[1], frame.shape[0])
-        if self.size != calib_size:
-            print(f"ATTENTION : image {self.size[0]}x{self.size[1]} mais calibration faite en "
-                  f"{calib_size[0]}x{calib_size[1]}. Refais la calibration avec la même résolution.")
-        self.grabber = FrameGrabber(self.cap) if USE_THREAD else None
-        self.last_n = 0
-
-    def read(self):
-        """(image, instant de capture) ou (None, 0) si la caméra ne répond plus."""
-        if self.grabber:
-            frame, t_cap, self.last_n = self.grabber.read(self.last_n)
-            return frame, t_cap
-        if not self.cap.grab():
-            return None, 0.0
-        t_cap = time.perf_counter()              # horodatage à l'arrivée, avant le décodage
-        ok, frame = self.cap.retrieve()
-        return (frame, t_cap) if ok else (None, 0.0)
-
-    def process(self, tracker, frame, t_cap):
-        return tracker.process(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), t_cap)
-
-    def view(self, frame, out):
-        """Image de fond de la fenêtre « suivi »."""
-        return frame.copy()
-
-    def info(self):
-        return ""
-
-    def close(self):
-        if self.grabber:
-            self.grabber.stop()
-        else:
-            self.cap.release()
-
-
 def track(cam_id, calib_path):
+    global p_needle_tip, needle_axis, T_probe, skin_plane, CAM_EXPOSURE
     if PLATE_FIXED and not USE_PLATE_LOCK:
         raise SystemExit("PLATE_FIXED = True demande USE_PLATE_LOCK = True")
     data = np.load(calib_path)
     K, dist = data["K"], data["dist"]
     calib_size = tuple(int(v) for v in data["size"])
     load_calibrations()
-    source = MonoSource(cam_id, calib_size)
-    run_tracking(Tracker(K, dist, source.size), source, K, dist)
+    sync_grid_points()
 
+    cap = open_camera(cam_id)
+    ok, frame = cap.read()
+    if not ok:
+        raise RuntimeError("Impossible de lire la caméra")
+    size = (frame.shape[1], frame.shape[0])
+    if size != calib_size:
+        print(f"ATTENTION : image {size[0]}x{size[1]} mais calibration faite en "
+              f"{calib_size[0]}x{calib_size[1]}. Refais la calibration avec la même résolution.")
+    grabber = FrameGrabber(cap) if USE_THREAD else None
 
-def run_tracking(tracker, source, K, dist):
-    """Boucle de suivi (affichage, calibrations P/A/1-4, enregistrement...) commune au programme
-    mono-caméra et au suivi stéréo. K, dist : caméra dont l'image est affichée (repère des poses)."""
-    global p_needle_tip, needle_axis, T_probe, skin_plane, CAM_EXPOSURE
+    tracker = Tracker(K, dist, size)
     grid_state = {n: None for n in Tracker.INSTRUMENTS}
     plot, log = OrientationPlot(), OrientationLog()
     pivot_recording, pivot_poses = False, []
     spin_recording, spin_R = False, []
     palp, palp_pts = None, {"sonde": [], "peau": []}
     diag = CubeDiag()
-    t_last, fps = time.perf_counter(), 0.0
+    last_n, t_last, fps = 0, time.perf_counter(), 0.0
     measure, measure_t0 = None, 0.0
     t_disp = 0.0
     if any(geom_state.values()):
@@ -2238,11 +2207,20 @@ def run_tracking(tracker, source, K, dist):
           " | 0 = effacer points | R = CSV orientation | F = réapprendre la plaque | M = stabilité")
 
     while True:
-        frame, t_cap = source.read()
-        if frame is None:
-            print("Plus d'image de la caméra.")
-            break
-        out = source.process(tracker, frame, t_cap)
+        if grabber:
+            frame, t_cap, last_n = grabber.read(last_n)
+            if frame is None:
+                print("Plus d'image de la caméra.")
+                break
+        else:
+            if not cap.grab():
+                break
+            t_cap = time.perf_counter()
+            ok, frame = cap.retrieve()
+            if not ok:
+                break
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        out = tracker.process(gray, t_cap)
         T, T_ph, status = out["T"], out["T_ph"], out["status"]
         if diag.active:
             diag.update(tracker, out["corners"], out["ids"], T)
@@ -2267,7 +2245,7 @@ def run_tracking(tracker, source, K, dist):
             for n in Tracker.INSTRUMENTS:
                 if n in T:
                     err_px, n_used, _ = tracker.quality[n]
-                    cov = tracker.measurement_cov(n, T[n], T_ph_inv[:3, :3]) \
+                    cov = measurement_cov(T[n], tracker.quality[n], K, T_ph_inv[:3, :3]) \
                         / SMOOTH_MEAS_GAIN ** 2
                     log.write_pose(t_cap, n, T_ph_inv @ T[n], cov, n_used, err_px, plate)
 
@@ -2350,13 +2328,13 @@ def run_tracking(tracker, source, K, dist):
         fps = 0.9 * fps + 0.1 / max(now - t_last, 1e-6)
         t_last = now
         scan = "scan complet" if out["full"] else "%d zone(s)" % len(out["rois"])
-        lines.append(f"{fps:5.1f} fps | latence {1000 * (now - t_cap):4.0f} ms | {scan}" + source.info()
+        lines.append(f"{fps:5.1f} fps | latence {1000 * (now - t_cap):4.0f} ms | {scan}"
                      + ("  [PIVOT REC]" if pivot_recording else "")
                      + ("  [AXE REC]" if spin_recording else "")
                      + (f"  [DIAG {diag.n}/{DIAG_FRAMES}]" if diag.active else "")
                      + ("  [REC CSV]" if log.active else ""))
         if show:
-            vis = source.view(frame, out)
+            vis = frame.copy()
             for x0, y0, x1, y1 in out["rois"]:
                 cv2.rectangle(vis, (x0, y0), (x1, y1), (0, 220, 220), 1)
             for name, T_rel in out["rel"].items():       # axes dessinés à partir des poses filtrées
@@ -2381,6 +2359,7 @@ def run_tracking(tracker, source, K, dist):
                               "faible ?). Recommence avec des inclinaisons plus amples.")
                     np.savez(_calib_file("pivot"), tip=p_needle_tip, rms=rms, forme=TOOL_SHAPE)
                     calib_state["pivot"] = True
+                    sync_grid_points()
                     print(f"  Calibration pivot sauvegardée dans {_calib_file('pivot')}")
                 else:
                     print(f"Pivot : seulement {len(pivot_poses)} poses avec aiguille ET plaque vues "
@@ -2441,6 +2420,7 @@ def run_tracking(tracker, source, K, dist):
                 T_probe = T_new
                 np.savez(_calib_file("sonde"), T=T_new, rms=rms, forme=TOOL_SHAPE)
                 calib_state["sonde"] = True
+                sync_grid_points()
                 palp_pts["sonde"] = []
                 print(f"  Repère sonde sauvegardé dans {_calib_file('sonde')}")
         elif key == "4":
@@ -2472,9 +2452,7 @@ def run_tracking(tracker, source, K, dist):
             print(f"Mesure de stabilité pendant {MEASURE_S:g} s : ne touche plus aux cubes")
         elif k in (ord("+"), ord("="), ord("-")) and CAM_EXPOSURE is not None:
             CAM_EXPOSURE += 1 if k != ord("-") else -1
-            for c in getattr(source, "caps", lambda: [getattr(source, "cap", None)])():
-                if c is not None:
-                    set_exposure(c, CAM_BACKEND, CAM_EXPOSURE)
+            set_exposure(grabber.cap if grabber else cap, CAM_BACKEND, CAM_EXPOSURE)
             print(f"Exposition : {CAM_EXPOSURE}  (à reporter dans --exposure ; la calibration reste valable)")
         elif key == "f":
             tracker.plate.reset()
@@ -2483,7 +2461,10 @@ def run_tracking(tracker, source, K, dist):
             break
 
     log.stop()
-    source.close()
+    if grabber:
+        grabber.stop()
+    else:
+        cap.release()
     cv2.destroyAllWindows()
 
 
