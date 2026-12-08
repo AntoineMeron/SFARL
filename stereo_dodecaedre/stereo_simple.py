@@ -19,6 +19,8 @@ Couleurs des contours : vert = utilisé en stéréo ; jaune = triangulé mais é
 au modèle) ; orange = vu par une seule caméra ; rouge = rejeté (raison dans la ligne).
 
 Touches : M = mesure de 5 s (moyenne ± écart-type de la hauteur)
+          P = pivot STÉRÉO (pointe dans un petit creux fixe, incliner l'aiguille dans tous
+              les sens pendant ~20 s, puis P) -> pivot.npz
           R = démarrer / arrêter l'enregistrement CSV      Q = quitter
 
     python stereo_simple.py [--params stereo_params.npz]
@@ -46,6 +48,9 @@ MIN_FACING_COS = 0.26      # face vue à plus de ~75° de biais : écartée
 MAX_EPIPOLAR_PX = 8.0      # écart vertical G/D toléré par marqueur (5 px était trop strict ;
                            # l'écart vertical n'entre pas dans la profondeur)
 MEASURE_S = 5.0            # durée de la mesure M
+PIVOT_MIN_POSES = 40       # pivot : poses stéréo (aiguille >= 2 marqueurs) nécessaires
+PIVOT_MIN_DEG = 20.0       # pivot : inclinaison balayée minimale
+PIVOT_MAX_RMS_MM = 1.5     # pivot : résidu maximal accepté
 VIEW_W = 1400              # largeur de l'image affichée (les deux images côte à côte)
 WINDOW_W = 1100            # largeur de la fenêtre à l'ouverture (redimensionnable à la souris)
 
@@ -66,6 +71,29 @@ def load_tip_mm(folder):
     if "forme" in d.files and str(d["forme"]) != trk.TOOL_SHAPE:
         return None
     return np.asarray(d["tip"], float) * 1000.0
+
+
+def rot_deg(Ra, Rb):
+    return float(np.degrees(np.arccos(np.clip((np.trace(Ra.T @ Rb) - 1) / 2, -1, 1))))
+
+
+def pivot_solve(rel):
+    """rel : liste de (R, p) = pose de l'aiguille dans le repère plaque (mm).
+    Pointe fixe : R_i tip + p_i = q  ->  [R_i  -I][tip; q] = -p_i (moindres carrés), puis un
+    second passage sans les poses aberrantes (> 3 x la médiane). Renvoie (tip, q, rms, n, balayage)."""
+    def solve(sel):
+        A = np.vstack([np.hstack([R, -np.eye(3)]) for R, _ in sel])
+        b = np.hstack([-p for _, p in sel])
+        x = np.linalg.lstsq(A, b, rcond=None)[0]
+        res = np.linalg.norm((A @ x - b).reshape(-1, 3), axis=1)
+        return x[:3], x[3:], res
+    tip, q, res = solve(rel)
+    keep = [r for r, e in zip(rel, res) if e <= max(3 * np.median(res), 1.0)]
+    if len(keep) >= 10:
+        tip, q, res = solve(keep)
+        rel = keep
+    spread = max(rot_deg(rel[0][0], R) for R, _ in rel)
+    return tip, q, float(np.sqrt(np.mean(res ** 2))), len(rel), spread
 
 
 def make_models():
@@ -118,6 +146,8 @@ def mesurer(rig, models, detector, left, right, tip_mm=None, plate_before=None):
         p = plate.R.T @ (tip - plate.t)                     # repère plaque
         cam = plate.R.T @ (-plate.t)                        # caméra gauche dans le repère plaque
         out["pointe_plaque"] = p
+    if plate is not None and needle is not None:
+        out["rel"] = (plate.R.T @ needle.R, plate.R.T @ (needle.t - plate.t))
         out["hauteur"] = float(p[2] * np.sign(cam[2]))      # > 0 : du côté des caméras
     return out
 
@@ -199,6 +229,26 @@ def fmt(v):
     return "" if v is None else f"{v:.3f}".replace(".", ",")
 
 
+def pivot_finish(poses, folder):
+    """Calcule le pivot, l'enregistre s'il est bon, et renvoie le message à afficher."""
+    if len(poses) < PIVOT_MIN_POSES:
+        msg = f"PIVOT refuse : {len(poses)} poses (il en faut {PIVOT_MIN_POSES}, aiguille >= 2 marqueurs)"
+        print(msg)
+        return msg
+    tip, q, rms, n, spread = pivot_solve(poses)
+    print(f"Pivot : pointe (repere dodecaedre) = {np.round(tip, 1)} mm | ecart a l'axe Z "
+          f"{np.hypot(tip[0], tip[1]):.1f} mm | residu {rms:.2f} mm | {n} poses | inclinaison {spread:.0f} deg")
+    if spread < PIVOT_MIN_DEG:
+        msg = f"PIVOT refuse : inclinaison {spread:.0f} deg (il faut {PIVOT_MIN_DEG:g})"
+    elif rms > PIVOT_MAX_RMS_MM:
+        msg = f"PIVOT refuse : residu {rms:.2f} mm > {PIVOT_MAX_RMS_MM:g} (la pointe a glisse ?)"
+    else:
+        np.savez(os.path.join(folder, "pivot.npz"), tip=tip / 1000.0, rms=rms / 1000.0, forme=trk.TOOL_SHAPE)
+        msg = f"PIVOT OK : residu {rms:.2f} mm, pointe a {np.linalg.norm(tip):.1f} mm du centre -> pivot.npz"
+    print(msg)
+    return msg
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--params", default="stereo_params.npz")
@@ -230,6 +280,7 @@ def main():
     cv2.resizeWindow("stereo simple", WINDOW_W, int(WINDOW_W * 0.55))
     plate_before, t_prev, fps, t_print = None, time.perf_counter(), 0.0, 0.0
     measure, measure_t0, csv, extra = None, 0.0, None, ""
+    pivot = None                                       # poses enregistrées pendant le pivot
     fails = 0
     while True:
         left, right = R.read_pair(caps)
@@ -264,6 +315,12 @@ def main():
                 measure = None
             else:
                 extra = f"mesure en cours {t - measure_t0:.1f}/{MEASURE_S:g} s"
+        if pivot is not None:
+            pa = m["poses"]["aiguille"]
+            if "rel" in m and len(pa.used_ids) >= 2:
+                pivot.append(m["rel"])
+            spread = max((rot_deg(pivot[0][0], R) for R, _ in pivot), default=0.0)
+            extra = f"PIVOT : {len(pivot)} poses, inclinaison {spread:.0f} deg -> P pour finir"
         if csv is not None:
             pa, pp = m["poses"]["aiguille"], m["poses"]["plaque"]
             p = m.get("pointe_plaque")
@@ -285,6 +342,15 @@ def main():
         if key in (ord("m"), ord("M")):
             measure, measure_t0 = [], t
             print(f"Mesure de {MEASURE_S:g} s : ne touche plus a rien")
+        if key in (ord("p"), ord("P")):
+            if pivot is None:
+                pivot = []
+                print("Pivot : pointe dans un petit creux FIXE, incline l'aiguille dans tous les sens"
+                      f" (au moins {PIVOT_MIN_DEG:g} deg), sans que la pointe glisse, puis P")
+            else:
+                extra = pivot_finish(pivot, here)
+                tip_mm = load_tip_mm(here)
+                pivot = None
         if key in (ord("r"), ord("R")):
             if csv is None:
                 name = os.path.join(here, time.strftime("simple_%Y%m%d_%H%M%S.csv"))

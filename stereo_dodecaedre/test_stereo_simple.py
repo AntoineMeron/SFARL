@@ -65,3 +65,20 @@ def test_plate_hidden_keeps_last_pose(setup):
     only_needle_l, only_needle_r = rig.render_pair(needle)
     m1 = SP.mesurer(srig, models, det, only_needle_l, only_needle_r, TIP, m0["poses"]["plaque"])
     assert m1["poses"]["plaque"] is None and m1["hauteur"] == pytest.approx(m0["hauteur"], abs=0.3)
+
+
+def test_pivot_solver_recovers_offset_tip():
+    """Pointe décalée de l'axe (comme sur le vrai montage) retrouvée par le pivot stéréo."""
+    from scipy.spatial.transform import Rotation as Rot
+    rng = np.random.default_rng(0)
+    tip = np.array([8.0, -5.0, -115.0])
+    q = np.array([40.0, 30.0, 0.0])
+    rel = []
+    for _ in range(80):
+        R = Rot.from_rotvec(rng.normal(size=3) * np.radians(15)).as_matrix()
+        Rn = R @ Rot.from_rotvec(rng.normal(size=3) * np.radians(0.5)).as_matrix()   # bruit d'orientation
+        p = q - R @ tip + rng.normal(scale=0.3, size=3)
+        rel.append((Rn, p))
+    t, qq, rms, n, spread = SP.pivot_solve(rel)
+    assert np.linalg.norm(t - tip) < 1.5 and np.linalg.norm(qq - q) < 1.5
+    assert rms < 2.0 and spread > 20
