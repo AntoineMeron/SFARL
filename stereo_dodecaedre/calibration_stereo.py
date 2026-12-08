@@ -70,6 +70,9 @@ def calibrate_camera(label, board, views, size):
     print(f"\n===== camera {label} ({size[0]}x{size[1]}) =====")
     names = sorted(views)
     print("Images utilisables :", len(names))
+    if len(names) > 60:
+        print("  ATTENTION : beaucoup d'images. Viennent-elles toutes de la MEME session (memes cameras,\n"
+              "  meme ecart, meme mise au point) ? Sinon, relancer capture_charuco.py et archiver.")
     if len(names) < MIN_VIEWS:
         raise SystemExit(f"Pas assez d'images ({len(names)}, il en faut {MIN_VIEWS})")
     n0 = len(names)

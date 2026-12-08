@@ -25,6 +25,19 @@ GLOBAL_SHUTTER = None          # aucune pour l'instant
 # capture_charuco.py (touches f / g), puis à ne plus toucher.
 FOCUS_LEFT = None
 FOCUS_RIGHT = None
+# Si FOCUS_LEFT / FOCUS_RIGHT restent à None, on reprend la mise au point enregistrée par
+# capture_charuco.py (calibration_images/focus.txt) : SANS cela, chaque lancement fige la
+# mise au point là où l'autofocus s'est arrêté, et elle diffère de celle de la calibration.
+_FOCUS_TXT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "calibration_images", "focus.txt")
+if (FOCUS_LEFT is None or FOCUS_RIGHT is None) and os.path.exists(_FOCUS_TXT):
+    try:
+        with open(_FOCUS_TXT) as _f:
+            _vals = [float(v) for v in _f.read().split()]
+        FOCUS_LEFT = _vals[0] if FOCUS_LEFT is None else FOCUS_LEFT
+        FOCUS_RIGHT = _vals[1] if FOCUS_RIGHT is None else FOCUS_RIGHT
+    except (ValueError, IndexError):
+        pass
 # Exposition FIXE (temps de pose). En automatique, la caméra pose longtemps (1/30-1/60 s)
 # -> flou dès que la main bouge, et chaque caméra choisit un temps différent.
 # Valeurs Windows (DirectShow) : temps de pose = 2^valeur secondes
