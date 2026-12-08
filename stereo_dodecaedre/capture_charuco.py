@@ -25,8 +25,6 @@ Retirer les dodécaèdres du champ (la planche utilise aussi les ids 0 à 16).
 """
 
 import os
-import shutil
-import time
 
 import cv2
 import numpy as np
@@ -43,33 +41,9 @@ def sharpness(frame):
     return cv2.Laplacian(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()
 
 
-def archive_old_pairs():
-    """Les paires d'une session précédente (autre mise au point, caméras déplacées...) ne
-    doivent PAS être mélangées aux nouvelles : on propose de les ranger dans un sous-dossier
-    archive_..., que calibration_stereo.py ne lit pas."""
-    old = [f for f in os.listdir(os.path.join(FOLDER, "left")) if f.endswith(".png")]
-    if not old:
-        return
-    print(f"\n{len(old)} paires d'une session precedente sont dans {FOLDER}.")
-    print("Si les cameras, leur ecart ou la mise au point ont change depuis, elles faussent la calibration.")
-    rep = input("Les archiver et repartir de zero ? [O/n] ").strip().lower()
-    if rep in ("n", "non", "no"):
-        print("-> les nouvelles paires seront AJOUTEES aux anciennes")
-        return
-    dest = os.path.join(FOLDER, "archive_" + time.strftime("%Y%m%d_%H%M%S"))
-    os.makedirs(dest)
-    for sub in ("left", "right"):
-        shutil.move(os.path.join(FOLDER, sub), os.path.join(dest, sub))
-        os.makedirs(os.path.join(FOLDER, sub))
-    if os.path.exists(FOCUS_FILE):
-        shutil.move(FOCUS_FILE, os.path.join(dest, "focus.txt"))
-    print(f"-> anciennes paires rangees dans {dest}")
-
-
 def main():
     os.makedirs(os.path.join(FOLDER, "left"), exist_ok=True)
     os.makedirs(os.path.join(FOLDER, "right"), exist_ok=True)
-    archive_old_pairs()
     caps = R.open_pair()
     detector = make_charuco_detector(R.charuco_board())
     index = len([f for f in os.listdir(os.path.join(FOLDER, "left")) if f.endswith(".png")])
