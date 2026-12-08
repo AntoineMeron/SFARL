@@ -143,7 +143,7 @@ def draw(left, right, m, lines):
     panel = np.zeros((34 * len(lines) + 12, VIEW_W, 3), np.uint8)
     for k, (text, col) in enumerate(lines):
         cv2.putText(panel, text, (10, 32 + 34 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.7, col, 2)
-    return cv2.vconcat([cv2.hconcat(views), panel])
+    return cv2.vconcat([panel, cv2.hconcat(views)])      # lignes EN HAUT : toujours visibles
 
 
 def status_lines(m, tip_mm, swapped_calib, fps, extra):
@@ -222,7 +222,7 @@ def main():
 
     cv2.namedWindow("stereo simple", cv2.WINDOW_NORMAL)    # redimensionnable : tout reste visible
     cv2.resizeWindow("stereo simple", WINDOW_W, int(WINDOW_W * 0.55))
-    plate_before, t_prev, fps = None, time.perf_counter(), 0.0
+    plate_before, t_prev, fps, t_print = None, time.perf_counter(), 0.0, 0.0
     measure, measure_t0, csv, extra = None, 0.0, None, ""
     while True:
         left, right = R.read_pair(caps)
@@ -256,7 +256,11 @@ def main():
                                 *(fmt(v) for v in (p if p is not None else (None,) * 3)),
                                 fmt(m.get("hauteur"))]) + "\n")
 
-        cv2.imshow("stereo simple", draw(left, right, m, status_lines(m, tip_mm, swapped, fps, extra)))
+        lines = status_lines(m, tip_mm, swapped, fps, extra)
+        if t - t_print >= 1.0:                             # aussi dans le terminal, 1 fois/s
+            print("   ".join(" ".join(txt.split()) for txt, _ in lines[3:5]))
+            t_print = t
+        cv2.imshow("stereo simple", draw(left, right, m, lines))
         key = cv2.waitKey(1) & 0xFF
         if key in (ord("q"), ord("Q")):
             break
