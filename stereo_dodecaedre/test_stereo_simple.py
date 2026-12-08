@@ -53,7 +53,7 @@ def test_swapped_cameras_are_reported(setup):
     m = SP.mesurer(srig, models, det, right, left, TIP)      # images échangées
     assert m["poses"]["plaque"] is None and m["poses"]["aiguille"] is None
     lines = SP.status_lines(m, TIP, False, 4.0, "")
-    assert lines[2][1] == SP.RED and "PAS DE STEREO" in lines[2][0]
+    assert lines[2][1] == SP.RED and "PAS DE STEREO" in lines[2][0] and "ecart vertical" in lines[2][0]
     assert "hauteur" not in m
 
 

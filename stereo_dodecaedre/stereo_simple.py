@@ -10,7 +10,7 @@ rouge = bloquant) :
                 Test : main devant la caméra physiquement à GAUCHE -> l'image de GAUCHE
                 (à gauche dans la fenêtre) doit devenir noire.
   2 CALIBRATION écart vertical G/D des marqueurs vus par les deux caméras.
-                < 2 px : bon ; 2-5 px : limite ; > 5 px : marqueurs rejetés.
+                < 2 px : bon ; 2-8 px : limite ; > 8 px (MAX_EPIPOLAR_PX) : marqueurs rejetés.
   3 PLAQUE      pose stéréo de la plaque, et taille mesurée d'un marqueur (vrai : 30 mm).
   4 AIGUILLE    pose stéréo du dodécaèdre (nombre de marqueurs, écart au modèle).
   5 POINTE      hauteur de la pointe au-dessus du plan de la plaque (pivot.npz requis).
@@ -43,6 +43,8 @@ from stereo_core import StereoRig, estimate_object_pose, markers_to_dict, model_
 PLATE_TO_SKIN_MM = 0.0     # hauteur de la surface du fantôme au-dessus de la plaque (mm)
 MAX_RMS_MM = {"plaque": 1.5, "aiguille": 1.0}    # écart modèle / mesure toléré par marqueur
 MIN_FACING_COS = 0.26      # face vue à plus de ~75° de biais : écartée
+MAX_EPIPOLAR_PX = 8.0      # écart vertical G/D toléré par marqueur (5 px était trop strict ;
+                           # l'écart vertical n'entre pas dans la profondeur)
 MEASURE_S = 5.0            # durée de la mesure M
 VIEW_W = 1400              # largeur de l'image affichée (les deux images côte à côte)
 WINDOW_W = 1100            # largeur de la fenêtre à l'ouverture (redimensionnable à la souris)
@@ -99,7 +101,7 @@ def mesurer(rig, models, detector, left, right, tip_mm=None, plate_before=None):
             out["used"] |= set(pose.used_ids)
             out["dropped"] |= set(pose.dropped)
         else:
-            why = Counter("ecart vertical > 5 px" if rejected[i].startswith("ecart vertical")
+            why = Counter(f"ecart vertical > {rig.max_epi:g} px" if rejected[i].startswith("ecart vertical")
                           else rejected[i].split(" (")[0] for i in model if i in rejected)
             if any(i in sm for i in model):
                 why[f"ecart au modele > {MAX_RMS_MM[name]:g} mm"] += 1
@@ -160,9 +162,9 @@ def status_lines(m, tip_mm, swapped_calib, fps, extra):
         a = np.abs(m["dy"])
         med = float(np.median(a))
         hint = " -> cameras echangees, ou calibration d'un autre montage ?" if med > 30 else \
-            " | < 2 bon, > 5 rejete"
+            f" | < 2 bon, > {MAX_EPIPOLAR_PX:g} rejete"
         L.append((f"2 CALIBRATION ecart vertical G/D median {med:.1f} px (max {a.max():.1f})" + hint,
-                  GREEN if med < 2 else ORANGE if med <= 5 else RED))
+                  GREEN if med < 2 else ORANGE if med <= MAX_EPIPOLAR_PX else RED))
     else:
         L.append(("2 CALIBRATION aucun marqueur vu par les deux cameras", RED))
     for k, name in ((3, "plaque"), (4, "aiguille")):
@@ -172,7 +174,10 @@ def status_lines(m, tip_mm, swapped_calib, fps, extra):
                    f"{pose.rms_mm:.2f} mm")
             if name == "plaque" and m["plate_side"] is not None:
                 txt += f" | marqueur mesure {m['plate_side']:.2f} mm (vrai {m['plate_side_true']:.2f})"
-            L.append((txt, GREEN))
+            weak = name == "aiguille" and len(pose.used_ids) < 2
+            if weak:
+                txt += " | 1 SEUL marqueur : orientation peu fiable, tourner l'aiguille"
+            L.append((txt, ORANGE if weak else GREEN))
         elif name == "plaque" and m["plate_used"] is not None:
             L.append((f"3 PLAQUE      pas vue cette image ({m['why'][name]}) -> derniere pose gardee", ORANGE))
         else:
@@ -182,7 +187,8 @@ def status_lines(m, tip_mm, swapped_calib, fps, extra):
     elif "hauteur" in m:
         h = m["hauteur"]
         L.append((f"5 POINTE      hauteur au-dessus de la plaque {h:6.1f} mm | sous la surface "
-                  f"{PLATE_TO_SKIN_MM - h:6.1f} mm", GREEN))
+                  f"{PLATE_TO_SKIN_MM - h:6.1f} mm",
+                  ORANGE if len(m["poses"]["aiguille"].used_ids) < 2 else GREEN))
     else:
         L.append(("5 POINTE      il faut la plaque ET l'aiguille en stereo", RED))
     L.append((f"{fps:4.1f} img/s | M = mesure {MEASURE_S:g} s | R = CSV | Q = quitter   {extra}", WHITE))
@@ -200,7 +206,7 @@ def main():
     here = os.path.dirname(os.path.abspath(__file__))
     trk.OUTPUT_DIR = here
     params = np.load(args.params if os.path.isabs(args.params) else os.path.join(here, args.params))
-    rig = StereoRig(params)
+    rig = StereoRig(params, max_epipolar_error_px=MAX_EPIPOLAR_PX)
     swapped = bool(params["T"][0, 0] > 0)
     print(f"Calibration : baseline {rig.baseline:.1f} mm")
     if swapped:
