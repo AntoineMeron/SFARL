@@ -230,11 +230,23 @@ def main():
     cv2.resizeWindow("stereo simple", WINDOW_W, int(WINDOW_W * 0.55))
     plate_before, t_prev, fps, t_print = None, time.perf_counter(), 0.0, 0.0
     measure, measure_t0, csv, extra = None, 0.0, None, ""
+    fails = 0
     while True:
         left, right = R.read_pair(caps)
-        if left is None:
-            print("Erreur de lecture camera")
-            break
+        if left is None or right is None:
+            # image perdue (bande passante / alimentation USB, câble) : on réessaie au lieu de quitter
+            fails += 1
+            if fails in (1, 10):
+                ok = [c.grab() for c in caps]
+                print(f"Image perdue (camera {'gauche' if not ok[0] else 'droite' if not ok[1] else '?'})"
+                      " : verifier le cable / brancher les cameras directement sur le PC, sans hub")
+            if fails >= 100:
+                print("Camera perdue depuis trop longtemps : arret")
+                break
+            if cv2.waitKey(30) & 0xFF in (ord("q"), ord("Q")):
+                break
+            continue
+        fails = 0
         t = time.perf_counter()
         m = mesurer(rig, models, detector, left, right, tip_mm, plate_before)
         if m["poses"]["plaque"] is not None:
