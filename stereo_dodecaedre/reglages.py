@@ -53,6 +53,10 @@ EXPOSURE_RIGHT = -7
 # ajoute du bruit (donc du tremblement des coins) : en dernier recours, après la lumière.
 GAIN_LEFT = None
 GAIN_RIGHT = None
+# Images/s demandées à chaque caméra. Le suivi n'en traite qu'environ 4/s : 15 suffit et
+# divise par 2 le débit USB par rapport à 30 (utile avec un hub USB 2.0). Sans effet sur la
+# calibration. None = valeur par défaut de la caméra.
+CAMERA_FPS = 15
 
 # --- Mire de calibration ChArUco (planche de l'autre groupe, Aruco.py) ---------
 # Mesurer après impression : côté d'une case et côté d'un marqueur.
@@ -129,6 +133,8 @@ def open_camera(index, size, focus, exposure=None, gain=None):
     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, size[0])
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
+    if CAMERA_FPS is not None:
+        cap.set(cv2.CAP_PROP_FPS, CAMERA_FPS)
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)
     if focus is not None:
