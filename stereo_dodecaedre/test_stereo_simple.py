@@ -82,3 +82,42 @@ def test_pivot_solver_recovers_offset_tip():
     t, qq, rms, n, spread = SP.pivot_solve(rel)
     assert np.linalg.norm(t - tip) < 1.5 and np.linalg.norm(qq - q) < 1.5
     assert rms < 2.0 and spread > 20
+
+
+class FakeCap:
+    """Caméra factice : une image toutes les 1/30 s, numérotée ; s'arrête après `stop_after`."""
+    def __init__(self, stop_after=None):
+        import time as _t
+        self.t, self.n, self.stop_after, self._t = _t.perf_counter(), 0, stop_after, _t
+
+    def grab(self):
+        if self.stop_after is not None and self.n >= self.stop_after:
+            self._t.sleep(0.01)
+            return False
+        self._t.sleep(1 / 30)
+        self.n += 1
+        return True
+
+    def retrieve(self):
+        return True, np.full((4, 4, 3), self.n % 256, np.uint8)
+
+    def release(self):
+        pass
+
+
+def test_latest_pair_gives_fresh_frames_and_detects_lost_camera():
+    import time
+    pair = SP.LatestPair([FakeCap(), FakeCap()])
+    left, right, lost = pair.read()
+    assert lost is None and pair.dt_ms < 60
+    time.sleep(0.3)                          # calcul lent : les images en retard sont sautées
+    n_before = pair.grab[0].n
+    left, right, lost = pair.read()
+    assert lost is None and pair.grab[0].n >= n_before and int(left[0, 0, 0]) >= 9
+    pair.close()
+
+    pair = SP.LatestPair([FakeCap(), FakeCap(stop_after=3)], max_gap_s=0.3)
+    time.sleep(0.6)
+    left, right, lost = pair.read()
+    assert left is None and lost == "droite"
+    pair.close()

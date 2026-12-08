@@ -178,7 +178,7 @@ def draw(left, right, m, lines):
     return cv2.vconcat([panel, cv2.hconcat(views)])      # lignes EN HAUT : toujours visibles
 
 
-def status_lines(m, tip_mm, swapped_calib, fps, extra):
+def status_lines(m, tip_mm, swapped_calib, fps, extra, dt_ms=None):
     L = []
     n_common = len(set(m["ml"]) & set(m["mr"]))
     txt = f"1 CAMERAS     G {len(m['ml'])} marqueurs | D {len(m['mr'])} | vus par les deux {n_common}"
@@ -221,12 +221,42 @@ def status_lines(m, tip_mm, swapped_calib, fps, extra):
                   ORANGE if len(m["poses"]["aiguille"].used_ids) < 2 else GREEN))
     else:
         L.append(("5 POINTE      il faut la plaque ET l'aiguille en stereo", RED))
-    L.append((f"{fps:4.1f} img/s | M = mesure {MEASURE_S:g} s | R = CSV | Q = quitter   {extra}", WHITE))
+    gap = "" if dt_ms is None else f" | ecart G/D {dt_ms:3.0f} ms"
+    L.append((f"{fps:4.1f} img/s{gap} | M = mesure {MEASURE_S:g} s | P = pivot | R = CSV | Q = quitter   {extra}",
+              WHITE))
     return L
 
 
 def fmt(v):
     return "" if v is None else f"{v:.3f}".replace(".", ",")
+
+
+class LatestPair:
+    """Chaque caméra est lue en continu dans son propre fil et seule sa DERNIÈRE image est gardée.
+    Sans ça, OpenCV rend les images en attente dans le tampon du pilote : le retard s'accumule
+    (le calcul ne suit qu'environ 4 images/s) et les images G et D d'une paire peuvent dater de
+    moments différents, ce qui fausse la stéréo dès que l'aiguille bouge."""
+
+    def __init__(self, caps, max_gap_s=0.5):
+        self.grab = [trk.FrameGrabber(c) for c in caps]
+        self.last_n, self.dt_ms, self.max_gap_s = 0, 0.0, max_gap_s
+
+    def read(self, timeout=1.0):
+        """(gauche, droite, None) ou (None, None, caméra perdue)."""
+        left, t_l, self.last_n = self.grab[0].read(self.last_n, timeout)
+        if left is None:
+            return None, None, "gauche"
+        g = self.grab[1]
+        with g.lock:
+            right, t_r = g.frame, g.t
+        if right is None or abs(t_l - t_r) > self.max_gap_s:
+            return None, None, "droite"
+        self.dt_ms = abs(t_l - t_r) * 1000.0
+        return left, right, None
+
+    def close(self):
+        for g in self.grab:
+            g.stop()
 
 
 def pivot_finish(poses, folder):
@@ -282,15 +312,15 @@ def main():
     measure, measure_t0, csv, extra = None, 0.0, None, ""
     pivot = None                                       # poses enregistrées pendant le pivot
     fails = 0
+    pair = LatestPair(caps)
     while True:
-        left, right = R.read_pair(caps)
-        if left is None or right is None:
+        left, right, lost = pair.read()
+        if left is None:
             # image perdue (bande passante / alimentation USB, câble) : on réessaie au lieu de quitter
             fails += 1
             if fails in (1, 10):
-                ok = [c.grab() for c in caps]
-                print(f"Image perdue (camera {'gauche' if not ok[0] else 'droite' if not ok[1] else '?'})"
-                      " : verifier le cable / brancher les cameras directement sur le PC, sans hub")
+                print(f"Plus d'image de la camera {lost} : verifier le cable / brancher les cameras"
+                      " directement sur le PC, sans hub")
             if fails >= 100:
                 print("Camera perdue depuis trop longtemps : arret")
                 break
@@ -331,7 +361,7 @@ def main():
                                 *(fmt(v) for v in (p if p is not None else (None,) * 3)),
                                 fmt(m.get("hauteur"))]) + "\n")
 
-        lines = status_lines(m, tip_mm, swapped, fps, extra)
+        lines = status_lines(m, tip_mm, swapped, fps, extra, pair.dt_ms)
         if t - t_print >= 1.0:                             # aussi dans le terminal, 1 fois/s
             print("   ".join(" ".join(txt.split()) for txt, _ in lines[3:5]))
             t_print = t
@@ -365,8 +395,7 @@ def main():
                 print("Enregistrement arrete")
     if csv is not None:
         csv.close()
-    for cap in caps:
-        cap.release()
+    pair.close()                                       # arrête les fils et libère les caméras
     cv2.destroyAllWindows()
 
 
