@@ -1,0 +1,10 @@
+{
+	"autodeskProduct":	"Fusion360",
+	"type":	"script",
+	"author":	"SFARL",
+	"description":	{
+		"":	"Support rigide pour les deux caméras stéréo"
+	},
+	"supportedOS":	"windows|mac",
+	"editEnabled":	true
+}
