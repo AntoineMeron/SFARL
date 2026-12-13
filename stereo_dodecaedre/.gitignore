@@ -13,3 +13,4 @@ poses_*_calib.npz
 lisse_*.csv
 lisse_*.png
 *.pdf
+captures/

@@ -22,6 +22,8 @@ Touches : M = mesure de 5 s (moyenne ± écart-type de la hauteur)
           P = pivot STÉRÉO (pointe dans un petit creux fixe, incliner l'aiguille dans tous
               les sens pendant ~20 s, puis P) -> pivot.npz
           R = démarrer / arrêter l'enregistrement CSV      Q = quitter
+          S = capture pour le rapport : images brutes gauche et droite + vue annotée
+              (dossier captures/)
 
     python stereo_simple.py [--params stereo_params.npz]
 
@@ -222,7 +224,7 @@ def status_lines(m, tip_mm, swapped_calib, fps, extra, dt_ms=None):
     else:
         L.append(("5 POINTE      il faut la plaque ET l'aiguille en stereo", RED))
     gap = "" if dt_ms is None else f" | ecart G/D {dt_ms:3.0f} ms"
-    L.append((f"{fps:4.1f} img/s{gap} | M = mesure {MEASURE_S:g} s | P = pivot | R = CSV | Q = quitter   {extra}",
+    L.append((f"{fps:4.1f} img/s{gap} | M = mesure {MEASURE_S:g} s | P = pivot | R = CSV | S = capture | Q = quitter   {extra}",
               WHITE))
     return L
 
@@ -365,7 +367,8 @@ def main():
         if t - t_print >= 1.0:                             # aussi dans le terminal, 1 fois/s
             print("   ".join(" ".join(txt.split()) for txt, _ in lines[3:5]))
             t_print = t
-        cv2.imshow("stereo simple", draw(left, right, m, lines))
+        view = draw(left, right, m, lines)
+        cv2.imshow("stereo simple", view)
         key = cv2.waitKey(1) & 0xFF
         if key in (ord("q"), ord("Q")):
             break
@@ -381,6 +384,14 @@ def main():
                 extra = pivot_finish(pivot, here)
                 tip_mm = load_tip_mm(here)
                 pivot = None
+        if key in (ord("s"), ord("S")):
+            folder = os.path.join(here, "captures")
+            os.makedirs(folder, exist_ok=True)
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            for name, img in (("gauche", left), ("droite", right), ("vue", view)):
+                cv2.imwrite(os.path.join(folder, f"{stamp}_{name}.png"), img)
+            extra = f"captures/{stamp}_*.png enregistrees"
+            print("Captures enregistrees :", os.path.join(folder, stamp + "_{gauche,droite,vue}.png"))
         if key in (ord("r"), ord("R")):
             if csv is None:
                 name = os.path.join(here, time.strftime("simple_%Y%m%d_%H%M%S.csv"))
