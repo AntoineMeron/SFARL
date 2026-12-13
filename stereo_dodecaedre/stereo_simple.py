@@ -249,8 +249,13 @@ class LatestPair:
         if left is None:
             return None, None, "gauche"
         g = self.grab[1]
-        with g.lock:
-            right, t_r = g.frame, g.t
+        t_end = time.perf_counter() + timeout
+        while True:                                  # au démarrage, la droite peut arriver après
+            with g.lock:
+                right, t_r = g.frame, g.t
+            if right is not None or time.perf_counter() > t_end:
+                break
+            time.sleep(0.005)
         if right is None or abs(t_l - t_r) > self.max_gap_s:
             return None, None, "droite"
         self.dt_ms = abs(t_l - t_r) * 1000.0
